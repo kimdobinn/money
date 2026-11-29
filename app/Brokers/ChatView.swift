@@ -412,24 +412,35 @@ struct ChatView: View {
                     if let e = chat.error {
                         Label(e, systemImage: "exclamationmark.triangle").font(.s(.callout)).foregroundStyle(.red)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(.horizontal, 28).padding(.vertical, 20)
                 .frame(maxWidth: 860)
                 .frame(maxWidth: .infinity)
+                // Below the padding, so "scroll to bottom" really reaches the end.
+                Color.clear.frame(height: 1).id("bottom")
             }
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onChange(of: chat.messages.count) { old, new in
                 // A message or two added → glide down; a conversation (re)loaded → jump straight to the bottom.
                 if old > 0 && new > old && new - old <= 2 {
                     withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
                 } else {
-                    jump(proxy)
+                    settle(proxy)
                 }
             }
             .onChange(of: chat.streamText) { _, _ in jump(proxy) }
-            .onChange(of: chat.currentId) { _, _ in jump(proxy) }
-            .onAppear { jump(proxy) }
+            .onChange(of: chat.currentId) { _, _ in settle(proxy) }
+            .onAppear { settle(proxy) }
+        }
+    }
+
+    /// Long messages (markdown, tables) finish laying out a moment after they appear, so jump again
+    /// once they have; otherwise the view stops a little short of the end.
+    private func settle(_ proxy: ScrollViewProxy) {
+        jump(proxy)
+        for delay in [0.05, 0.2, 0.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { jump(proxy) }
         }
     }
 
