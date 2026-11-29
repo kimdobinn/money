@@ -142,6 +142,9 @@ class Store:
             (cid, session_id, title, now, now),
         )
 
+    def conversation_rename(self, cid, title):
+        self._x("UPDATE chat_conv SET title=? WHERE id=?", (title, cid))
+
     def conversation_delete(self, cid):
         self._x("DELETE FROM chat_msg WHERE conv_id=?", (cid,))
         self._x("DELETE FROM chat_conv WHERE id=?", (cid,))

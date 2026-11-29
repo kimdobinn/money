@@ -6,7 +6,7 @@ documents under users/{uid}/ (same security rules as cloud.py):
   chat/index            conversations + memories list (JSON), uploaded when it changes
   chatConv/{cid}        one conversation's messages (JSON), uploaded when it changes
   chatReq/presence      viewer heartbeat {until: epoch}; while fresh we poll fast (1.5 s), else every 15 s
-  chatReq/{reqId}       viewer → helper: {op: send|cancel|delete|memory_delete, ...}; deleted once taken
+  chatReq/{reqId}       viewer → helper: {op: send|cancel|delete|rename|memory_delete|chart, ...}; deleted once taken
   relayResp/{reqId}     helper → viewer: one-shot answers (op "chart": watchlist price chart)
   chatResp/{reqId}      helper → viewer: the reply as it streams {status, text, tools, conversationId, title,
                         error}; flushed ~every 0.7 s; the viewer deletes it when done
@@ -123,6 +123,9 @@ class ChatRelay:
                     t.cancel()
             elif op == "delete" and f.get("conversationId"):
                 self.store.conversation_delete(f["conversationId"])
+                await self._sync(http, s)
+            elif op == "rename" and f.get("conversationId") and (f.get("title") or "").strip():
+                self.store.conversation_rename(f["conversationId"], " ".join(f["title"].split())[:80])
                 await self._sync(http, s)
             elif op == "memory_delete" and f.get("memoryId") is not None:
                 self.store.memory_delete(int(f["memoryId"]))

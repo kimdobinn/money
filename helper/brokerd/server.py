@@ -197,6 +197,16 @@ def chat_messages(cid: str):
     return {"id": cid, "title": conv["title"], "messages": engine.store.messages(cid)}
 
 
+@app.put("/v1/chat/conversations/{cid}")
+def chat_rename(cid: str, body: dict = Body(...), x_brokers_token: str | None = Header(None)):
+    _auth(x_brokers_token)
+    title = " ".join((body.get("title") or "").split())[:80]
+    if not title:
+        raise HTTPException(400, "empty title")
+    engine.store.conversation_rename(cid, title)
+    return {"ok": True}
+
+
 @app.delete("/v1/chat/conversations/{cid}")
 def chat_delete(cid: str, x_brokers_token: str | None = Header(None)):
     _auth(x_brokers_token)

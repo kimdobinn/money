@@ -92,6 +92,17 @@ final class ChatModel: ObservableObject {
         await load()
     }
 
+    func rename(_ id: String, _ title: String) async {
+        let t = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !t.isEmpty, let i = conversations.firstIndex(where: { $0.id == id }), conversations[i].title != t else { return }
+        conversations[i].title = t  // optimistic
+        if let r = remote {
+            await request(r, ["op": "rename", "conversationId": id, "title": t])
+        } else {
+            let _: EmptyOK? = try? await api.write("PUT", "v1/chat/conversations/\(id)", body: ["title": t])
+        }
+    }
+
     func deleteMemory(_ id: Int) async {
         if let r = remote {
             await request(r, ["op": "memory_delete", "memoryId": id])
@@ -286,6 +297,9 @@ struct ChatView: View {
     @State private var showMemory = false
     @AppStorage("chatModel") private var modelChoice = "sonnet"
     @FocusState private var inputFocused: Bool
+    @State private var renaming: String?
+    @State private var renameText = ""
+    @FocusState private var renameFocused: Bool
 
     var body: some View {
         HStack(spacing: 0) {
@@ -328,12 +342,24 @@ struct ChatView: View {
             List(selection: Binding(get: { chat.currentId }, set: { id in Task { await chat.open(id) } })) {
                 ForEach(chat.conversations) { c in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(c.title.isEmpty ? "새 대화" : c.title).lineLimit(1).font(.s(.callout))
+                        if renaming == c.id {
+                            TextField("대화 이름", text: $renameText)
+                                .textFieldStyle(.plain).font(.s(.callout))
+                                .focused($renameFocused)
+                                .onSubmit(commitRename)
+                                .onExitCommand { renaming = nil }
+                                .onChange(of: renameFocused) { _, f in if !f { commitRename() } }
+                        } else {
+                            Text(c.title.isEmpty ? "새 대화" : c.title).lineLimit(1).font(.s(.callout))
+                        }
                         Text(Fmt.relative(Date(timeIntervalSince1970: TimeInterval(c.updated))))
                             .font(.s(.caption2)).foregroundStyle(.secondary)
                     }
                     .tag(c.id as String?)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { startRename(c) })
                     .contextMenu {
+                        Button("이름 바꾸기") { startRename(c) }
                         Button("대화 삭제", role: .destructive) { Task { await chat.delete(c.id) } }
                     }
                 }
@@ -357,10 +383,23 @@ struct ChatView: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
     }
 
+    private func startRename(_ c: ChatConversation) {
+        renameText = c.title
+        renaming = c.id
+        DispatchQueue.main.async { renameFocused = true }
+    }
+
+    private func commitRename() {
+        guard let id = renaming else { return }
+        renaming = nil
+        let t = renameText
+        Task { await chat.rename(id, t) }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 18) {
                     if chat.messages.isEmpty && !chat.streaming {
                         EmptyChat(available: chat.claudeAvailable) { q in chat.send(q) }
                     }
@@ -379,10 +418,25 @@ struct ChatView: View {
                 .frame(maxWidth: 860)
                 .frame(maxWidth: .infinity)
             }
-            .onChange(of: chat.messages.count) { _, _ in withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-            .onChange(of: chat.streamText) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: chat.currentId) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: chat.messages.count) { old, new in
+                // A message or two added → glide down; a conversation (re)loaded → jump straight to the bottom.
+                if old > 0 && new > old && new - old <= 2 {
+                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                } else {
+                    jump(proxy)
+                }
+            }
+            .onChange(of: chat.streamText) { _, _ in jump(proxy) }
+            .onChange(of: chat.currentId) { _, _ in jump(proxy) }
+            .onAppear { jump(proxy) }
         }
+    }
+
+    private func jump(_ proxy: ScrollViewProxy) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
     }
 
     private var composer: some View {
