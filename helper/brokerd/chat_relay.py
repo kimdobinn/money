@@ -6,8 +6,8 @@ documents under users/{uid}/ (same security rules as cloud.py):
   chat/index            conversations + memories list (JSON), uploaded when it changes
   chatConv/{cid}        one conversation's messages (JSON), uploaded when it changes
   chatReq/presence      viewer heartbeat {until: epoch}; while fresh we poll fast (1.5 s), else every 15 s
-  chatReq/{reqId}       viewer → helper: {op: send|cancel|delete|rename|memory_delete|chart, ...}; deleted once taken
-  relayResp/{reqId}     helper → viewer: one-shot answers (op "chart": watchlist price chart)
+  chatReq/{reqId}       viewer → helper: {op: send|cancel|delete|rename|memory_delete|chart|watch, ...}; deleted once taken
+  relayResp/{reqId}     helper → viewer: one-shot answers (chart: price chart; watch: search results / watchlist)
   chatResp/{reqId}      helper → viewer: the reply as it streams {status, text, tools, conversationId, title,
                         error}; flushed ~every 0.7 s; the viewer deletes it when done
 
@@ -118,6 +118,8 @@ class ChatRelay:
                 self._tasks[rid] = asyncio.create_task(self._answer(http, s, rid, f))
             elif op == "chart":
                 asyncio.create_task(self._chart(http, s, rid, f))
+            elif op == "watch":
+                asyncio.create_task(self._watch(http, s, rid, f))
             elif op == "cancel":
                 if (t := self._tasks.get(f.get("target") or "")):
                     t.cancel()
@@ -144,6 +146,35 @@ class ChatRelay:
             await self._put(http, s, f"relayResp/{rid}", out)
         except Exception as e:  # noqa: BLE001
             log.info("chart reply failed: %r", e)
+
+    async def _watch(self, http, s, rid: str, f: dict) -> None:
+        """관심 종목 from a viewer: search / add / remove / star / order (same as the local HTTP API)."""
+        wl, action, sym = self.engine.watchlist, f.get("action"), str(f.get("symbol") or "").strip().upper()
+        try:
+            if action == "search":
+                data = {"ready": bool(self.store.meta_get("universe_at")), "results": wl.search(str(f.get("q") or ""))}
+            else:
+                if action == "add":
+                    if not self.engine.toss:
+                        raise RuntimeError("토스 계정이 연결돼 있지 않아요")
+                    await wl.add(self.engine.toss.client, sym)
+                    self.engine._quote_kick.set()
+                elif action == "remove":
+                    wl.remove(sym)
+                elif action == "star":
+                    wl.set_starred(sym, bool(f.get("starred")))
+                elif action == "order":
+                    wl.set_order([str(x) for x in json.loads(f.get("symbols") or "[]")])
+                else:
+                    raise ValueError(f"알 수 없는 요청: {action}")
+                data = await asyncio.to_thread(self.engine.watchlist_view)
+            out = {"status": "done", "data": _dumps(data)}
+        except Exception as e:  # noqa: BLE001
+            out = {"status": "error", "error": str(e)[:300]}
+        try:
+            await self._put(http, s, f"relayResp/{rid}", out)
+        except Exception as e:  # noqa: BLE001
+            log.info("watch reply failed: %r", e)
 
     async def _answer(self, http, s, rid: str, f: dict) -> None:
         st = {"status": "streaming", "text": "", "tools": [], "conversationId": "", "title": "", "error": ""}

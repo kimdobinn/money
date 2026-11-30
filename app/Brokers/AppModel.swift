@@ -198,16 +198,29 @@ final class AppModel: ObservableObject {
 
     // MARK: - 관심 종목
 
-    func search(_ q: String) async -> [SearchResult] {
-        if cloudMode { return [] }
-        let r: SearchResponse? = try? await api.get("v1/search", query: ["q": q])
-        return r?.results ?? []
+    /// Search the tradable-symbol list (on a viewer Mac: through the Firestore relay to the helper Mac).
+    func search(_ q: String) async throws -> [SearchResult] {
+        if cloudMode {
+            guard let s = cloud else { throw RelayError("Google 계정으로 로그인해야 검색할 수 있어요") }
+            return try await RemoteRelay.search(s, q).results
+        }
+        let r: SearchResponse = try await api.get("v1/search", query: ["q": q])
+        return r.results
+    }
+
+    /// Watchlist writes: local helper API, or the relay on a viewer Mac.
+    private func watchWrite(_ method: String, _ path: String, body: [String: Any]? = nil,
+                            relay action: String, _ extra: [String: Any] = [:]) async throws -> WatchlistResponse {
+        if cloudMode {
+            guard let s = cloud else { throw RelayError("Google 계정으로 로그인해야 해요") }
+            return try await RemoteRelay.watch(s, action, extra)
+        }
+        return try await api.write(method, path, body: body)
     }
 
     func addWatch(_ symbol: String) async {
-        if viewOnly() { return }
         do {
-            let w: WatchlistResponse = try await api.write("POST", "v1/watchlist", body: ["symbol": symbol])
+            let w = try await watchWrite("POST", "v1/watchlist", body: ["symbol": symbol], relay: "add", ["symbol": symbol])
             watchlist = w
             flash("\(symbol) 관심 종목에 추가했어요")
         } catch {
@@ -216,13 +229,13 @@ final class AppModel: ObservableObject {
     }
 
     func removeWatch(_ symbol: String) async {
-        if viewOnly() { return }
-        if let w: WatchlistResponse = try? await api.write("DELETE", "v1/watchlist/\(symbol)") { watchlist = w }
+        watchlist?.items.removeAll { $0.symbol == symbol }  // optimistic
+        do { watchlist = try await watchWrite("DELETE", "v1/watchlist/\(symbol)", relay: "remove", ["symbol": symbol]) }
+        catch { flash(error.localizedDescription) }
     }
 
     /// Drag-and-drop reorder within one section (즐겨찾기 or the rest).
     func moveWatch(starred: Bool, from: IndexSet, to: Int) {
-        if viewOnly() { return }
         guard var items = watchlist?.items else { return }
         var section = items.filter { $0.starred == starred }
         section.move(fromOffsets: from, toOffset: to)
@@ -231,18 +244,19 @@ final class AppModel: ObservableObject {
         watchlist?.items = items  // optimistic
         let order = items.map(\.symbol)
         Task {
-            if let w: WatchlistResponse = try? await api.write("PUT", "v1/watchlist-order", body: ["symbols": order]) {
+            let json = String(data: (try? JSONSerialization.data(withJSONObject: order)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
+            if let w = try? await watchWrite("PUT", "v1/watchlist-order", body: ["symbols": order], relay: "order", ["symbols": json]) {
                 watchlist = w
             }
         }
     }
 
     func setStar(_ symbol: String, _ starred: Bool) async {
-        if viewOnly() { return }
         if let i = watchlist?.items.firstIndex(where: { $0.symbol == symbol }) {
             watchlist?.items[i].starred = starred  // optimistic
         }
-        if let w: WatchlistResponse = try? await api.write("PUT", "v1/watchlist/\(symbol)", body: ["starred": starred]) {
+        if let w = try? await watchWrite("PUT", "v1/watchlist/\(symbol)", body: ["starred": starred],
+                                         relay: "star", ["symbol": symbol, "starred": starred ? 1 : 0]) {
             watchlist = w
         }
     }
@@ -473,6 +487,7 @@ final class AppModel: ObservableObject {
         set {
             do {
                 if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                UserDefaults.standard.set(newValue ? Bundle.main.bundleURL.path : nil, forKey: "loginItemPath")
             } catch {
                 flash("로그인 항목 설정 실패: \(error.localizedDescription)")
             }

@@ -5,6 +5,10 @@ extension Notification.Name {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { BundleMigration.run() }
+    }
+
     /// Launching the app again (Spotlight, Finder, Dock) opens the dashboard.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         NotificationCenter.default.post(name: .openDashboard, object: nil)
@@ -29,7 +33,7 @@ struct BrokersApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("money", id: "dashboard") {
+        Window("stonks", id: "dashboard") {
             DashboardView()
                 .environmentObject(model)
                 .scaledFonts()

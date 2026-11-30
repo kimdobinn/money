@@ -7,6 +7,8 @@ struct WatchlistView: View {
     @AppStorage("watchSelected") private var selected = ""
     @State private var query = ""
     @State private var results: [SearchResult] = []
+    @State private var searching = false
+    @State private var searchError: String?
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -56,10 +58,21 @@ struct WatchlistView: View {
             .padding(10)
             .task(id: query) {
                 let q = query.trimmingCharacters(in: .whitespaces)
-                guard !q.isEmpty else { results = []; return }
-                try? await Task.sleep(for: .milliseconds(150))
+                guard !q.isEmpty else { results = []; searchError = nil; searching = false; return }
+                searching = true
+                // a viewer Mac asks the helper Mac through Firestore (~1–3 s), so wait for typing to pause
+                try? await Task.sleep(for: .milliseconds(model.cloudMode ? 450 : 150))
                 guard !Task.isCancelled else { return }
-                results = await model.search(q)
+                do {
+                    results = try await model.search(q)
+                    searchError = nil
+                } catch is CancellationError {
+                    return
+                } catch {
+                    results = []
+                    searchError = error.localizedDescription
+                }
+                searching = false
             }
             Divider()
             if !query.isEmpty {
@@ -74,8 +87,14 @@ struct WatchlistView: View {
     private var searchResults: some View {
         List {
             if results.isEmpty {
-                Text(model.watchlist?.searchReady == false ? "종목 목록을 준비 중이에요…" : "검색 결과가 없어요")
-                    .foregroundStyle(.secondary)
+                if searching {
+                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text("검색 중…") }.foregroundStyle(.secondary)
+                } else if let e = searchError {
+                    Text(e).foregroundStyle(.orange)
+                } else {
+                    Text(model.watchlist?.searchReady == false ? "종목 목록을 준비 중이에요…" : "검색 결과가 없어요")
+                        .foregroundStyle(.secondary)
+                }
             }
             ForEach(results) { r in
                 Button { pick(r) } label: {

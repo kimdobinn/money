@@ -29,12 +29,12 @@ curl -fsSL https://raw.githubusercontent.com/kimdobinn/money/main/install.sh | z
 
 ```bash
 ~/Brokers/helper/install.sh     # 헬퍼 설치·재시작
-~/Brokers/app/build.sh          # 앱 빌드 → /Applications/money.app 설치·실행 (로컬 테스트)
+~/Brokers/app/build.sh          # 앱 빌드 → /Applications/stonks.app 설치·실행 (로컬 테스트)
 ~/Brokers/app/release.sh        # 커밋된 상태로 새 버전 배포 (1.1.0 → 1.1.1, GitHub Release 생성)
 ~/Brokers/app/release.sh minor  # 1.1.x → 1.2.0
 ```
 
-앱은 로그인 시 자동 실행됩니다(설정 > 표시에서 끌 수 있음). Spotlight로 Brokers를 다시 실행하면 대시보드가 열립니다.
+앱은 로그인 시 자동 실행됩니다(설정 > 표시에서 끌 수 있음). Spotlight로 stonks를 다시 실행하면 대시보드가 열립니다.
 위젯: 바탕화면 우클릭 > 위젯 편집 > "Brokers" 검색.
 
 계정을 연결하기 전까지는 **데모 데이터**가 표시됩니다.

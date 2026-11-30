@@ -180,20 +180,38 @@ enum RemoteRelay {
         let key = "\(symbol)|\(range)"
         let ttl: TimeInterval = range == "1D" ? 25 : 110
         if let (c, at) = cache[key], Date().timeIntervalSince(at) < ttl { return c }
+        let c: PriceChart = try await call(s, ["op": "chart", "symbol": symbol, "range": range], fallback: "차트 오류")
+        cache[key] = (c, Date())
+        return c
+    }
+
+    @MainActor static func search(_ s: CloudSession, _ q: String) async throws -> SearchResponse {
+        try await call(s, ["op": "watch", "action": "search", "q": q], fallback: "검색 오류")
+    }
+
+    /// add / remove / star / order on the helper Mac; returns the updated watchlist.
+    @MainActor static func watch(_ s: CloudSession, _ action: String, _ extra: [String: Any] = [:]) async throws -> WatchlistResponse {
+        try await call(s, extra.merging(["op": "watch", "action": action]) { $1 }, fallback: "관심 종목 오류")
+    }
+
+    /// Writes chatReq/{rid}, then polls relayResp/{rid} for the helper's answer (JSON in "data").
+    @MainActor private static func call<T: Decodable>(_ s: CloudSession, _ fields: [String: Any], fallback: String) async throws -> T {
         await presence(s)
         let rid = UUID().uuidString
-        try await CloudClient.shared.put(s, "chatReq/\(rid)", fields: [
-            "op": "chart", "symbol": symbol, "range": range, "created": Date().timeIntervalSince1970,
-        ])
+        try await CloudClient.shared.put(s, "chatReq/\(rid)", fields: fields.merging(["created": Date().timeIntervalSince1970]) { $1 })
         let started = Date()
-        while Date().timeIntervalSince(started) < 35 {
-            try await Task.sleep(for: .milliseconds(700))
-            guard let doc = try await CloudClient.shared.get(s, "relayResp/\(rid)") else { continue }
-            try? await CloudClient.shared.delete(s, "relayResp/\(rid)")
-            if doc.string("status") == "error" { throw RelayError(doc.string("error") ?? "차트 오류") }
-            guard let c = doc.decode(PriceChart.self, "data") else { throw RelayError("차트 데이터를 읽지 못했어요") }
-            cache[key] = (c, Date())
-            return c
+        do {
+            while Date().timeIntervalSince(started) < 35 {
+                try await Task.sleep(for: .milliseconds(600))
+                guard let doc = try await CloudClient.shared.get(s, "relayResp/\(rid)") else { continue }
+                try? await CloudClient.shared.delete(s, "relayResp/\(rid)")
+                if doc.string("status") == "error" { throw RelayError(doc.string("error") ?? fallback) }
+                guard let v = doc.decode(T.self, "data") else { throw RelayError("Mac mini 응답을 읽지 못했어요") }
+                return v
+            }
+        } catch is CancellationError {
+            Task.detached { try? await Task.sleep(for: .seconds(5)); try? await CloudClient.shared.delete(s, "relayResp/\(rid)") }
+            throw CancellationError()
         }
         try? await CloudClient.shared.delete(s, "chatReq/\(rid)")
         throw RelayError("Mac mini가 응답하지 않아요 — Mac mini가 켜져 있는지 확인해주세요")
