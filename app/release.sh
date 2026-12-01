@@ -33,16 +33,16 @@ echo "$new" > VERSION
 
 out=build/release
 rm -rf "$out" && mkdir -p "$out"
-ditto -c -k --keepParent build/Build/Products/Release/stonks.app "$out/stonks.zip"
-# Same app packed as money.app: the updater in copies from before the rename (≤ 1.2.3) downloads
-# money.zip and looks for money.app; the new build renames itself to stonks.app on first launch.
-mkdir -p "$out/legacy" && ditto build/Build/Products/Release/stonks.app "$out/legacy/money.app"
-ditto -c -k --keepParent "$out/legacy/money.app" "$out/money.zip"
+ditto -c -k --keepParent build/Build/Products/Release/money.app "$out/money.zip"
+# Same app packed as stonks.app: 1.3.0–1.3.1 (briefly named stonks) download stonks.zip and look for
+# stonks.app; the new build renames itself back to money.app on first launch.
+mkdir -p "$out/legacy" && ditto build/Build/Products/Release/money.app "$out/legacy/stonks.app"
+ditto -c -k --keepParent "$out/legacy/stonks.app" "$out/stonks.zip"
 python3 -c 'import json,sys; json.dump({"version": sys.argv[1], "notes": sys.argv[2]}, open(sys.argv[3], "w"), ensure_ascii=False)' \
   "$new" "$notes" "$out/latest.json"
 
 git diff --quiet VERSION || git commit -q -m "Release v$new" VERSION
 git tag "v$new"
 git push -q origin HEAD "v$new"
-gh release create "v$new" "$out/stonks.zip" "$out/money.zip" "$out/latest.json" --title "stonks v$new" --notes "$notes"
+gh release create "v$new" "$out/stonks.zip" "$out/money.zip" "$out/latest.json" --title "money v$new" --notes "$notes"
 echo "Published v$new"

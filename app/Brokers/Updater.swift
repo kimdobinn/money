@@ -7,9 +7,9 @@ import SwiftUI
 /// Each release carries assets with fixed names, so the "latest" URLs never change and no
 /// GitHub API call (rate-limited per IP) is needed:
 ///   latest.json  {"version": "1.2.0", "notes": "..."}
-///   stonks.zip   the signed stonks.app
-///   money.zip    the same app packed as money.app, for copies from before the rename (≤ 1.2.3),
-///                whose updater looks for that name; BundleMigration renames it on first launch
+///   money.zip    the signed money.app
+///   stonks.zip   the same app packed as stonks.app, for 1.3.0–1.3.1 (briefly named stonks), whose
+///                updater looks for that name; BundleMigration renames it back on first launch
 /// A download is only installed if it is signed by the same Apple team as the running app.
 @MainActor
 final class Updater: ObservableObject {
@@ -59,22 +59,22 @@ final class Updater: ObservableObject {
         }
     }
 
-    /// Downloads stonks.zip, verifies the signature, swaps the bundle in place and relaunches.
+    /// Downloads money.zip, verifies the signature, swaps the bundle in place and relaunches.
     func install() async {
         guard available, phase != .downloading, phase != .installing else { return }
         phase = .downloading
         let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("stonks-update-\(UUID().uuidString)")
+        let work = fm.temporaryDirectory.appendingPathComponent("money-update-\(UUID().uuidString)")
         do {
             try fm.createDirectory(at: work, withIntermediateDirectories: true)
-            let (tmp, resp) = try await URLSession.shared.download(from: Self.base.appendingPathComponent("stonks.zip"))
+            let (tmp, resp) = try await URLSession.shared.download(from: Self.base.appendingPathComponent("money.zip"))
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError("다운로드 실패") }
-            let zip = work.appendingPathComponent("stonks.zip")
+            let zip = work.appendingPathComponent("money.zip")
             try fm.moveItem(at: tmp, to: zip)
             phase = .installing
             try await Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, work.path])
-            let new = work.appendingPathComponent("stonks.app")
-            guard fm.fileExists(atPath: new.path) else { throw UpdateError("압축 안에 stonks.app이 없어요") }
+            let new = work.appendingPathComponent("money.app")
+            guard fm.fileExists(atPath: new.path) else { throw UpdateError("압축 안에 money.app이 없어요") }
             try await Self.verify(new)
             try Self.relaunch(replacing: Bundle.main.bundleURL, with: new)
         } catch {
@@ -127,11 +127,11 @@ final class Updater: ObservableObject {
         }
     }
 
-    /// A detached shell waits for this process to exit, swaps the bundle (installing it as stonks.app
-    /// next to the old one, which also retires an old money.app), and opens the new one.
+    /// A detached shell waits for this process to exit, swaps the bundle (installing it as money.app
+    /// next to the old one, which also retires a stonks.app), and opens the new one.
     private static func relaunch(replacing old: URL, with new: URL) throws {
         let pid = ProcessInfo.processInfo.processIdentifier
-        let dst = old.deletingLastPathComponent().appendingPathComponent("stonks.app")
+        let dst = old.deletingLastPathComponent().appendingPathComponent("money.app")
         let script = """
         while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
         old=$1 new=$2 dst=$3
@@ -220,7 +220,7 @@ struct UpdatePill: View {
     }
 }
 
-/// App menu: stonks > 업데이트 확인…
+/// App menu: money > 업데이트 확인…
 struct UpdateCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .appInfo) {
@@ -249,16 +249,16 @@ extension Updater {
     }
 }
 
-/// The app was renamed money → stonks in 1.3.0. Copies from before that update through their own
-/// updater, which installs the new build as money.app; on first launch it renames itself to
-/// stonks.app and relaunches. Also keeps the login item pointing at the current bundle path.
+/// The app was briefly named stonks (1.3.0–1.3.1). Those copies' updater installs new builds as
+/// stonks.app; on first launch the app renames itself back to money.app and relaunches.
+/// Also keeps the login item pointing at the current bundle path.
 enum BundleMigration {
     private static let loginKey = "loginItemPath"  // bundle path the login item was registered for
 
     @MainActor static func run() {
         let fm = FileManager.default, url = Bundle.main.bundleURL
-        if url.lastPathComponent == "money.app" {
-            let dst = url.deletingLastPathComponent().appendingPathComponent("stonks.app")
+        if url.lastPathComponent == "stonks.app" {
+            let dst = url.deletingLastPathComponent().appendingPathComponent("money.app")
             if SMAppService.mainApp.status == .enabled { UserDefaults.standard.set(url.path, forKey: loginKey) }
             if !fm.fileExists(atPath: dst.path), (try? fm.moveItem(at: url, to: dst)) != nil {
                 let p = Process()

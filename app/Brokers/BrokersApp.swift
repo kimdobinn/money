@@ -33,7 +33,7 @@ struct BrokersApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("stonks", id: "dashboard") {
+        Window("money", id: "dashboard") {
             DashboardView()
                 .environmentObject(model)
                 .scaledFonts()

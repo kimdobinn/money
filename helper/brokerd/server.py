@@ -177,11 +177,45 @@ async def chat_send(body: dict = Body(...), x_brokers_token: str | None = Header
     if not text:
         raise HTTPException(400, "empty message")
 
+    # The reply runs in its own task, so it finishes and is saved even if the app disconnects
+    # (window closed, app restarted); the response just streams what it produces. Stop = /v1/chat/cancel.
+    q: asyncio.Queue = asyncio.Queue()
+
+    async def run():
+        cid = None
+        try:
+            async for ev in chat.send(body.get("conversationId"), text, body.get("goal"), body.get("model")):
+                if ev.get("type") == "start":
+                    cid = ev.get("conversationId")
+                    _chat_tasks[cid] = task
+                q.put_nowait(ev)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            q.put_nowait({"type": "error", "message": str(e)[:300]})
+        finally:
+            if cid and _chat_tasks.get(cid) is task:
+                del _chat_tasks[cid]
+            q.put_nowait(None)
+
+    task = asyncio.create_task(run())
+
     async def gen():
-        async for ev in chat.send(body.get("conversationId"), text, body.get("goal"), body.get("model")):
+        while (ev := await q.get()) is not None:
             yield json.dumps(ev, ensure_ascii=False) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+_chat_tasks: dict[str, asyncio.Task] = {}  # conversation id → reply in progress
+
+
+@app.post("/v1/chat/cancel")
+def chat_cancel(body: dict = Body(...), x_brokers_token: str | None = Header(None)):
+    _auth(x_brokers_token)
+    if (t := _chat_tasks.get(str(body.get("conversationId") or ""))):
+        t.cancel()  # the partial reply is kept (chat._run saves it on the way out)
+    return {"ok": True}
 
 
 @app.get("/v1/chat/conversations")

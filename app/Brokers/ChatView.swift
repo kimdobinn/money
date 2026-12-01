@@ -120,6 +120,9 @@ final class ChatModel: ObservableObject {
                 try? await Task.sleep(for: .seconds(8))
                 try? await CloudClient.shared.delete(r, "chatResp/\(rid)")
             }
+        } else if remote == nil, let id = currentId {
+            // the helper keeps answering if we merely disconnect, so ask it to stop
+            Task { let _: EmptyOK? = try? await api.write("POST", "v1/chat/cancel", body: ["conversationId": id]) }
         }
         task?.cancel()
     }
