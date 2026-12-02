@@ -66,19 +66,52 @@ struct MenuBarLabel: View {
             }
     }
 
+    @AppStorage(MenuBarMode.key) private var mode = ""          // "" = follow the helper's setting
+    @AppStorage(MenuBarMode.symbolsKey) private var symbols = "QLD"
+
     @ViewBuilder
     private var label: some View {
         if let p = model.portfolio {
             let m = model.money
             let total = m.compact(p.totals.netWorthUSD)
             let day = Fmt.arrowPct(p.totals.dayPLPct)
-            switch p.menuBarStyle {
+            switch mode.isEmpty ? p.menuBarStyle : mode {
             case "total": Text(total)
             case "day": Text(day)
+            case "symbol": Text(quotes.isEmpty ? total : quotes)
+            case "totalSymbol": Text(quotes.isEmpty ? total : "\(total) · \(quotes)")
             default: Text("\(total) \(day)")
             }
         } else {
             Image(systemName: model.helperReachable || model.cloud != nil ? "chart.line.uptrend.xyaxis" : "exclamationmark.triangle")
         }
+    }
+
+    /// "QLD $71.73 ▲0.97%  TQQQ $48.78 ▲1.20%" from the watchlist (live quotes), else holdings.
+    private var quotes: String {
+        MenuBarMode.parse(symbols).compactMap { sym -> String? in
+            if let w = model.watchlist?.items.first(where: { $0.symbol == sym }), let price = w.price {
+                return "\(sym) \(Fmt.price(price, currency: w.ccy)) \(Fmt.arrowPct(w.changePct))"
+            }
+            if let pos = model.portfolio?.positions.first(where: { $0.symbol == sym }), let price = pos.lastPrice {
+                let pct = pos.prevClose.flatMap { $0 > 0 ? price / $0 - 1 : nil }
+                return "\(sym) \(Fmt.price(price, currency: pos.currency)) \(Fmt.arrowPct(pct))"
+            }
+            return nil
+        }.joined(separator: "  ")
+    }
+}
+
+/// Menu bar text, chosen per Mac (Settings > 표시). Stored locally so a view-only Mac can pick its own.
+enum MenuBarMode {
+    static let key = "menuBarMode"
+    static let symbolsKey = "menuBarSymbols"
+    static let options: [(String, String)] = [
+        ("both", "총자산 + 오늘 등락"), ("total", "총자산만"), ("day", "오늘 등락만"),
+        ("symbol", "종목 시세"), ("totalSymbol", "총자산 + 종목 시세"),
+    ]
+    /// "qld, tqqq" → ["QLD", "TQQQ"] (at most 3, so the menu bar stays readable)
+    static func parse(_ s: String) -> [String] {
+        Array(s.uppercased().split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init).prefix(3))
     }
 }

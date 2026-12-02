@@ -171,6 +171,8 @@ struct DisplayTab: View {
     @EnvironmentObject var model: AppModel
     @AppStorage(UIScale.key) private var fontScale = 1.0
     @AppStorage(PortfolioLayout.key) private var layout = PortfolioLayout.a.rawValue
+    @AppStorage(MenuBarMode.key) private var menuBarMode = ""
+    @AppStorage(MenuBarMode.symbolsKey) private var menuBarSymbols = "QLD"
 
     var body: some View {
         let s = model.status?.settings
@@ -192,8 +194,14 @@ struct DisplayTab: View {
             Picker("표시 통화", selection: bind(s?.displayCurrency ?? "SGD", key: "displayCurrency")) {
                 Text("SGD (S$)").tag("SGD"); Text("USD ($)").tag("USD"); Text("KRW (₩)").tag("KRW")
             }
-            Picker("메뉴바 표시", selection: bind(s?.menuBarStyle ?? "both", key: "menuBarStyle")) {
-                Text("총자산 + 오늘 등락").tag("both"); Text("총자산만").tag("total"); Text("오늘 등락만").tag("day")
+            Picker("메뉴바 표시", selection: Binding(get: { menuBarMode.isEmpty ? (s?.menuBarStyle ?? "both") : menuBarMode },
+                                                 set: { menuBarMode = $0 })) {
+                ForEach(MenuBarMode.options, id: \.0) { Text($0.1).tag($0.0) }
+            }
+            if menuBarMode == "symbol" || menuBarMode == "totalSymbol" {
+                TextField("메뉴바 종목", text: $menuBarSymbols, prompt: Text("QLD, TQQQ"))
+                Text("티커를 쉼표로 구분해 최대 3개. 관심 종목이나 보유 종목에 있어야 시세가 보여요.")
+                    .font(.s(.caption)).foregroundStyle(.secondary)
             }
             Picker("상승/하락 색상", selection: bind(s?.colorStyle ?? "kr", key: "colorStyle")) {
                 Text("한국식 (상승 빨강 · 하락 파랑)").tag("kr"); Text("미국식 (상승 초록 · 하락 빨강)").tag("us")
