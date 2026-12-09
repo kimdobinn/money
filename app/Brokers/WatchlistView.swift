@@ -308,6 +308,7 @@ struct SymbolDetailView: View {
                 .card()
             }
             .padding(20)
+            .dragToScroll()
         }
         .task(id: range) { await reloadLoop() }
     }

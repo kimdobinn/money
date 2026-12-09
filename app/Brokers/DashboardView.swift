@@ -35,6 +35,7 @@ struct DashboardView: View {
                         PortfolioLayoutView(p: p, layout: layout)
                     }
                     .padding(20)
+                    .dragToScroll()
                 }
             } else {
                 HelperDownView().padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
