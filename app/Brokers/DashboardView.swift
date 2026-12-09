@@ -223,7 +223,7 @@ struct BrokerStripCard: View {
                     Text(b.name).font(.s(.callout).weight(.semibold)).lineLimit(1)
                     SourceBadge(broker: b)
                     if !model.cloudMode && b.id == "ibkr" && !b.isLive && b.source != "demo" {
-                        GatewayLaunchButton().controlSize(.small)
+                        GatewayLaunchButton()
                     }
                     Spacer(minLength: 6)
                     VStack(alignment: .trailing, spacing: 0) {
@@ -692,11 +692,10 @@ struct BrokersCard: View {
                         Text(money.full(b.marketValueUSD + b.cashUSD)).font(.s(.callout).monospacedDigit().weight(.medium))
                     }
                     if !model.cloudMode {
-                        HStack(spacing: 10) {
+                        if b.id == "ibkr" && !b.isLive && b.source != "demo" {
+                            GatewayLaunchButton()
+                        } else {
                             RetryButton(broker: b)
-                            if b.id == "ibkr" && !b.isLive && b.source != "demo" {
-                                GatewayLaunchButton()
-                            }
                         }
                     }
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
@@ -809,32 +808,42 @@ struct RetryButton: View {
     }
 }
 
-/// IBKR live connection: web login (Client Portal Gateway, works on any network) when installed,
-/// otherwise open the IB Gateway app. Login itself always stays with the user.
+/// Shown while IBKR is disconnected: "다시 연결" opens the IBKR login (web login through the Client Portal
+/// Gateway when installed, otherwise the IB Gateway app). Login itself always stays with the user.
 struct GatewayLaunchButton: View {
     @EnvironmentObject var model: AppModel
     var compact = false
 
     var body: some View {
         let web = model.status?.connectors.webapi?.available == true
+        Group {
+            if compact {
+                button(web).buttonStyle(.borderless)
+            } else {
+                button(web).buttonStyle(.borderedProminent).controlSize(.small).tint(.orange)
+            }
+        }
+        .disabled(model.gatewayLaunching)
+        .help(web
+              ? "다시 연결 — IBKR 로그인 페이지를 열어요. 로그인하면 실시간으로 연결돼요 (최대 5분 대기)"
+              : "다시 연결 — IB Gateway 앱을 열어요. 로그인하면 자동으로 연결돼요 (최대 3분 대기)")
+        .contextMenu {
+            Button("로그인 없이 다시 시도") { Task { await model.retry("ibkr") } }
+            if web { Button("IB Gateway 앱으로 연결") { Task { await model.launchGateway() } } }
+        }
+    }
+
+    private func button(_ web: Bool) -> some View {
         Button { Task { web ? await model.ibkrWebLogin() : await model.launchGateway() } } label: {
             HStack(spacing: 4) {
                 if model.gatewayLaunching {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Image(systemName: web ? "person.badge.key" : "power")
+                    Image(systemName: "arrow.triangle.2.circlepath")
                 }
-                if !compact { Text(model.gatewayLaunching ? "로그인 대기 중…" : (web ? "IBKR 로그인" : "Gateway 켜기")) }
+                if !compact { Text(model.gatewayLaunching ? "로그인 대기 중…" : "다시 연결") }
             }
-            .font(.s(.caption2))
-        }
-        .buttonStyle(.borderless)
-        .disabled(model.gatewayLaunching)
-        .help(web
-              ? "브라우저에서 IBKR에 로그인하면 실시간으로 연결돼요 — 학교 와이파이에서도 돼요 (최대 5분 대기)"
-              : "IB Gateway 앱을 열어요. 로그인하면 자동으로 연결돼요 (최대 3분 대기)")
-        .contextMenu {
-            if web { Button("IB Gateway 앱으로 연결") { Task { await model.launchGateway() } } }
+            .font(.s(compact ? .caption2 : .caption))
         }
     }
 }
