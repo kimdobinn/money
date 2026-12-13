@@ -285,14 +285,10 @@ struct CurrencyPicker: View {
     let onChange: (DisplayCurrency) -> Void
 
     var body: some View {
-        Picker("", selection: Binding(
+        SegmentedPicker(selection: Binding(
             get: { DisplayCurrency(rawValue: selection) ?? .SGD },
             set: { onChange($0) }
-        )) {
-            ForEach(DisplayCurrency.allCases) { Text($0.label).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        ), options: DisplayCurrency.allCases.map { ($0, $0.label) })
     }
 }
 

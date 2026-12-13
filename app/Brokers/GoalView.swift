@@ -167,10 +167,7 @@ struct GoalDetail: View {
             }
             HStack {
                 Text("통화").frame(width: 50, alignment: .leading)
-                Picker("", selection: $currency) {
-                    Text("KRW").tag("KRW"); Text("USD").tag("USD"); Text("SGD").tag("SGD")
-                }
-                .pickerStyle(.segmented).labelsHidden()
+                SegmentedPicker(selection: $currency, options: ["KRW", "USD", "SGD"])
             }
             HStack {
                 Text("금액").frame(width: 50, alignment: .leading)

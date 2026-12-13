@@ -170,12 +170,9 @@ struct PortfolioLayoutView: View {
             }
         case .c:
             KPIRow(p: p, money: model.money, colors: model.colors)
-            Picker("", selection: $section.animation(.smooth(duration: 0.25))) {
-                Text("보유 종목").tag("holdings")
-                Text("자산 추이").tag("history")
-                Text("구성").tag("mix")
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            SegmentedPicker(selection: $section.animation(.smooth(duration: 0.25)),
+                            options: [("holdings", "보유 종목"), ("history", "자산 추이"), ("mix", "구성")])
+                .fixedSize()
             switch section {
             case "history":
                 HistoryCard(chartHeight: 380)
@@ -375,18 +372,13 @@ struct HistoryCard: View {
                 }
                 Spacer()
                 if canProfit {
-                    Picker("", selection: $mode) {
-                        Text("자산").tag("value")
-                        Text("수익").tag("profit")
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    SegmentedPicker(selection: $mode, options: [("value", "자산"), ("profit", "수익")])
+                    .fixedSize()
                     .help("자산 = 주식 평가금액 · 수익 = 평가금액 − 순투입액 (새로 넣은 돈을 빼고 투자로 번 돈만)")
                 }
                 YScaleToggle(zeroBaseline: $zeroBaseline)
-                Picker("", selection: $model.historyRange) {
-                    ForEach(Self.ranges, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: UIScale.pt(330))
+                SegmentedPicker(selection: $model.historyRange, options: Self.ranges)
+                    .frame(width: UIScale.pt(330))
             }
             if pts.count < 2 {
                 ContentUnavailableView(
@@ -599,11 +591,8 @@ struct YScaleToggle: View {
     @Binding var zeroBaseline: Bool
 
     var body: some View {
-        Picker("", selection: $zeroBaseline) {
-            Text("확대").tag(false)
-            Text("0부터").tag(true)
-        }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
+        SegmentedPicker(selection: $zeroBaseline, options: [(false, "확대"), (true, "0부터")])
+        .fixedSize()
         .help("세로축: 확대 = 변동이 잘 보이게 데이터 범위에 맞춤 · 0부터 = 0에서 시작해 실제 비율대로 표시")
     }
 }

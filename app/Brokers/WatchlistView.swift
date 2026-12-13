@@ -295,10 +295,8 @@ struct SymbolDetailView: View {
                         Spacer()
                         if loading { ProgressView().controlSize(.small) }
                         YScaleToggle(zeroBaseline: $zeroBaseline)
-                        Picker("", selection: $range) {
-                            ForEach(Self.ranges, id: \.self) { Text($0).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: UIScale.pt(380))
+                        SegmentedPicker(selection: $range, options: Self.ranges)
+                            .frame(width: UIScale.pt(380))
                     }
                     chartView(pts, base: base, color: c.color(change) == .secondary ? .accentColor : c.color(change))
                         .frame(height: 320)
