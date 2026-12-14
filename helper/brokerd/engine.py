@@ -556,18 +556,25 @@ class Engine:
             t = self.toss
             if not t:
                 return {"ok": False, "message": "토스 API가 설정되지 않았습니다"}
+            was_live = t.snapshot.status == "ok"
             t._cash_at = 0.0
             await t.refresh_holdings()
             await t.refresh_fx()
             self._quote_kick.set()
             ok = t.snapshot.status == "ok"
-            msg = "토스 연결됨" if ok else (t.snapshot.message or "토스 연결 실패")
+            msg = ("토스 새로고침됨" if was_live else "토스 연결됨") if ok else (t.snapshot.message or "토스 연결 실패")
             if not ok and self.public_ip:
                 msg += f" (현재 IP {self.public_ip})"
             return {"ok": ok, "message": msg}
         if broker == "ibkr":
             if not (self.gateway or self.flex or self.webapi):
                 return {"ok": False, "message": "IBKR이 설정되지 않았습니다"}
+            if self.webapi and self.webapi.connected and not quick:  # live: just fetch fresh positions
+                self._quote_kick.set()
+                if await self.webapi.refresh():
+                    return {"ok": True, "message": "IBKR 새로고침됨"}
+                if self.webapi.connected:
+                    return {"ok": False, "message": "IBKR 새로고침 실패 — 잠시 후 다시 시도해주세요"}
             parts, ok = [], False
             if self.flex and not quick:
                 self.flex.fetched_at = None

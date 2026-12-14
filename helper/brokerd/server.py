@@ -147,6 +147,8 @@ async def put_secrets(values: dict = Body(...), x_brokers_token: str | None = He
 async def refresh(x_brokers_token: str | None = Header(None)):
     _auth(x_brokers_token)
     engine._holdings_kick.set()
+    if engine.webapi and engine.webapi.connected:
+        engine.webapi.drop_cache()
     if engine.flex:
         engine.flex.fetched_at = None
         engine._flex_kick.set()

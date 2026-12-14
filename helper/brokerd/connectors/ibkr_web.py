@@ -110,6 +110,26 @@ class WebApiConnector:
     def wake(self) -> None:
         self._wake.set()
 
+    def drop_cache(self) -> None:
+        """Make the next poll ask IBKR for fresh positions instead of its cached ones."""
+        self._invalidated = 0.0
+        self._wake.set()
+
+    async def refresh(self, timeout: float = 12) -> bool:
+        """Fetch fresh positions now. True once a snapshot taken after the cache drop has arrived."""
+        self.drop_cache()
+        deadline = time.time() + timeout
+        while not self._invalidated:  # the poll that drops IBKR's cache has not started yet
+            if time.time() > deadline or not self.authenticated:
+                return False
+            await asyncio.sleep(0.1)
+        old = self._snap
+        while self._snap is old:
+            if time.time() > deadline:
+                return False
+            await asyncio.sleep(0.1)
+        return self.connected
+
     # ---- loop --------------------------------------------------------------
     async def run(self):
         async with httpx.AsyncClient(headers=HEADERS, timeout=15) as http:

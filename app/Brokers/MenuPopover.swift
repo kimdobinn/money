@@ -249,7 +249,7 @@ struct StatusDots: View {
     private func tip(_ b: Broker) -> String {
         var s = Self.describe(b)
         if let r = model.retryResult[b.id] { s += "\n\n" + r.message }
-        return s + "\n\n클릭하면 지금 다시 연결해요"
+        return s + (b.isLive ? "\n\n클릭하면 지금 새로고침해요" : "\n\n클릭하면 지금 다시 연결해요")
     }
 
     static func color(_ status: String) -> Color {

@@ -774,27 +774,30 @@ struct KRWBreakdown: View {
     }
 }
 
-/// 증권사 하나만 지금 다시 연결.
+/// 증권사 하나만 지금 새로 받기: 실시간이면 "새로고침", 끊겼으면 "다시 연결".
 struct RetryButton: View {
     @EnvironmentObject var model: AppModel
     let broker: Broker
 
     var body: some View {
         let busy = model.retrying.contains(broker.id)
+        let live = broker.isLive
         Button { Task { await model.retry(broker.id) } } label: {
             HStack(spacing: 4) {
                 if busy {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Image(systemName: live ? "arrow.clockwise" : "arrow.triangle.2.circlepath")
                 }
-                Text(busy ? "연결 중…" : "다시 연결")
+                Text(live ? (busy ? "새로고침 중…" : "새로고침") : (busy ? "연결 중…" : "다시 연결"))
             }
             .font(.s(.caption2))
         }
         .buttonStyle(.borderless)
         .disabled(busy || broker.source == "demo")
-        .help("\(broker.name)에 지금 다시 연결하고 보유내역을 새로 받아와요 (와이파이 ↔ 핫스팟 전환 후 등)")
+        .help(live
+              ? "\(broker.name) 보유내역·현금을 지금 새로 받아와요 (방금 거래했을 때 등)"
+              : "\(broker.name)에 지금 다시 연결하고 보유내역을 새로 받아와요 (와이파이 ↔ 핫스팟 전환 후 등)")
     }
 }
 
