@@ -140,9 +140,9 @@ final class ChatModel: ObservableObject {
 
     private func goalContext() -> [String: Any]? {
         let d = UserDefaults.standard
-        guard d.bool(forKey: Goal.enabledKey), d.double(forKey: Goal.amountKey) > 0 else { return nil }
-        return ["name": d.string(forKey: Goal.nameKey) ?? "", "amount": d.double(forKey: Goal.amountKey),
-                "currency": d.string(forKey: Goal.currencyKey) ?? "USD"]
+        let goals = Goals.load().items.filter { $0.value.amount > 0 }.sorted { $0.key < $1.key }
+        guard d.object(forKey: Goal.enabledKey) as? Bool ?? true, !goals.isEmpty else { return nil }
+        return ["goals": goals.map { ["name": Goal.title($0.value, $0.key), "amount": $0.value.amount, "currency": $0.key] as [String: Any] }]
     }
 
     private func stream(_ text: String) async {

@@ -41,6 +41,7 @@ final class AppModel: ObservableObject {
 
     func start() {
         guard loops.isEmpty else { return }
+        Goals.migrate()
         enableLaunchAtLoginOnce()
         loops.append(Task { [weak self] in
             while !Task.isCancelled {
@@ -117,22 +118,27 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private static func goalJSON() -> String {
-        let d = UserDefaults.standard
-        let g: [String: Any] = [
-            "amount": d.object(forKey: Goal.amountKey) as? Double ?? 1e8,
-            "currency": d.string(forKey: Goal.currencyKey) ?? "KRW",
-            "name": d.string(forKey: Goal.nameKey) ?? "1억 모으기",
-            "enabled": d.object(forKey: Goal.enabledKey) as? Bool ?? true,
+    /// amount/currency/name repeat the goal on screen for Macs still on 1.3.7 or older, which know only one.
+    private func goalJSON() -> String {
+        let goals = Goals.load()
+        var g: [String: Any] = [
+            "goals": goals.items.mapValues { ["name": $0.name, "amount": $0.amount] as [String: Any] },
+            "enabled": UserDefaults.standard.object(forKey: Goal.enabledKey) as? Bool ?? true,
         ]
+        let shown = portfolio?.displayCurrency ?? "KRW"
+        if let c = ([shown] + goals.items.keys.sorted()).first(where: { goals[$0].amount > 0 }) {
+            g["currency"] = c
+            g["amount"] = goals[c].amount
+            g["name"] = Goal.title(goals[c], c)
+        }
         let data = (try? JSONSerialization.data(withJSONObject: g, options: .sortedKeys)) ?? Data()
         return String(data: data, encoding: .utf8) ?? "{}"
     }
 
-    /// Data Mac: keep the goal in the cloud so viewer Macs show the same one.
+    /// Data Mac: keep the goals in the cloud so viewer Macs show the same ones.
     private func pushGoal() async {
         guard let s = cloud, !cloudMode, helperReachable else { return }
-        let g = Self.goalJSON()
+        let g = goalJSON()
         guard g != uploadedGoal else { return }
         if (try? await CloudClient.shared.put(s, "state/prefs", strings: ["goal": g])) != nil { uploadedGoal = g }
     }
@@ -146,9 +152,13 @@ final class AppModel: ObservableObject {
               let g = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any]
         else { return }
         let d = UserDefaults.standard
-        if let v = g["amount"] as? Double { d.set(v, forKey: Goal.amountKey) }
-        if let v = g["currency"] as? String { d.set(v, forKey: Goal.currencyKey) }
-        if let v = g["name"] as? String { d.set(v, forKey: Goal.nameKey) }
+        if let all = g["goals"] as? [String: [String: Any]] {
+            Goals(items: all.mapValues { .init(name: $0["name"] as? String ?? "", amount: $0["amount"] as? Double ?? 0) }).save()
+        } else if let c = g["currency"] as? String, let v = g["amount"] as? Double {  // data Mac on 1.3.7 or older
+            var goals = Goals.load()
+            goals[c] = .init(name: g["name"] as? String ?? "", amount: v)
+            goals.save()
+        }
         if let v = g["enabled"] as? Bool { d.set(v, forKey: Goal.enabledKey) }
     }
 

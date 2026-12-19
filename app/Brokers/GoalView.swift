@@ -1,11 +1,62 @@
 import SwiftUI
 
-/// 자산 목표 (e.g. 1억 모으기): stored locally, compared against 총자산 (주식 + 현금).
+/// One goal per currency (KRW 1억, USD Millionaire, …). The dashboard shows the one for the currency on screen.
+/// RawRepresentable so @AppStorage can keep it as JSON.
+struct Goals: RawRepresentable, Equatable {
+    struct Item: Codable, Equatable {
+        var name = ""
+        var amount = 0.0
+    }
+
+    static let key = "goals"
+    var items: [String: Item] = [:]
+
+    init(items: [String: Item] = [:]) { self.items = items }
+
+    init?(rawValue: String) {
+        guard let d = try? JSONDecoder().decode([String: Item].self, from: Data(rawValue.utf8)) else { return nil }
+        items = d
+    }
+
+    var rawValue: String {
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return (try? e.encode(items)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    /// Empty item (amount 0) when no goal is set for that currency.
+    subscript(ccy: String) -> Item {
+        get { items[ccy] ?? Item() }
+        set { items[ccy] = newValue }
+    }
+
+    static func load() -> Goals {
+        UserDefaults.standard.string(forKey: key).flatMap(Goals.init(rawValue:)) ?? Goals()
+    }
+
+    func save() { UserDefaults.standard.set(rawValue, forKey: Goals.key) }
+
+    /// Up to 1.3.7 there was a single goal with its own currency: keep it, and start KRW at 1억.
+    static func migrate() {
+        let d = UserDefaults.standard
+        guard d.string(forKey: key) == nil else { return }
+        var g = Goals(items: ["KRW": Item(name: "1억 모으기", amount: 1e8)])
+        if let amount = d.object(forKey: "goalAmount") as? Double {
+            g[d.string(forKey: "goalCurrency") ?? "KRW"] = Item(name: d.string(forKey: "goalName") ?? "", amount: amount)
+        } else if let name = d.string(forKey: "goalName") {
+            g["KRW"].name = name
+        }
+        g.save()
+    }
+}
+
+/// 자산 목표 (e.g. 1억 모으기), compared against 총자산 (주식 + 현금).
 enum Goal {
-    static let amountKey = "goalAmount"
-    static let currencyKey = "goalCurrency"
-    static let nameKey = "goalName"
     static let enabledKey = "goalEnabled"
+
+    static func title(_ g: Goals.Item, _ ccy: String) -> String {
+        g.name.isEmpty ? "\(fmt(g.amount, ccy)) 모으기" : g.name
+    }
 
     /// Net worth expressed in the goal's currency.
     static func current(_ p: Portfolio, currency: String) -> Double {
@@ -72,22 +123,23 @@ struct GoalRing: View {
 /// Compact goal indicator for the dashboard header; click to see details / edit.
 struct GoalBadge: View {
     let portfolio: Portfolio
-    @AppStorage(Goal.amountKey) private var amount = 1e8
-    @AppStorage(Goal.currencyKey) private var currency = "KRW"
-    @AppStorage(Goal.nameKey) private var name = "1억 모으기"
+    @AppStorage(Goals.key) private var goals = Goals()
     @AppStorage(Goal.enabledKey) private var enabled = true
     @State private var open = false
 
     var body: some View {
         if enabled {
+            let currency = portfolio.displayCurrency
+            let goal = goals[currency]
             let cur = Goal.current(portfolio, currency: currency)
-            let progress = amount > 0 ? cur / amount : 0
+            let progress = goal.amount > 0 ? cur / goal.amount : 0
             Button { open.toggle() } label: {
                 HStack(spacing: 8) {
                     GoalRing(progress: progress, lineWidth: 4).frame(width: UIScale.pt(34), height: UIScale.pt(34))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("🎯 \(name)").font(.s(.caption).weight(.semibold)).lineLimit(1)
-                        Text("\(Goal.fmt(cur, currency)) / \(Goal.fmt(amount, currency))")
+                        Text("🎯 \(goal.amount > 0 ? Goal.title(goal, currency) : "목표 세우기")")
+                            .font(.s(.caption).weight(.semibold)).lineLimit(1)
+                        Text(goal.amount > 0 ? "\(Goal.fmt(cur, currency)) / \(Goal.fmt(goal.amount, currency))" : "\(currency) 목표가 없어요")
                             .font(.s(.caption2)).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
@@ -107,21 +159,55 @@ struct GoalBadge: View {
 /// Popover: big ring, milestones, remaining amount, and the goal editor.
 struct GoalDetail: View {
     let portfolio: Portfolio
-    @AppStorage(Goal.amountKey) private var amount = 1e8
-    @AppStorage(Goal.currencyKey) private var currency = "KRW"
-    @AppStorage(Goal.nameKey) private var name = "1억 모으기"
+    @AppStorage(Goals.key) private var goals = Goals()
     @AppStorage(Goal.enabledKey) private var enabled = true
     @State private var editing = false
     @State private var draft = ""
+
+    private var currency: String { portfolio.displayCurrency }
+    private var amount: Double { goals[currency].amount }
 
     var body: some View {
         let cur = Goal.current(portfolio, currency: currency)
         let progress = amount > 0 ? cur / amount : 0
         VStack(alignment: .leading, spacing: 16) {
+            if amount > 0 {
+                summary(cur: cur, progress: progress)
+                Divider()
+                VStack(alignment: .leading, spacing: 0) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { editing.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: UIScale.pt(10), weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(editing ? 90 : 0))
+                            Text("\(currency) 목표 수정").font(.s(.callout))
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if editing { editor.padding(.top, 8).font(.s(.callout)) }
+                }
+            } else {
+                Text("🎯 \(currency) 목표 세우기").font(.s(.headline))
+                editor.font(.s(.callout))
+            }
+        }
+        .padding(18)
+        .frame(width: UIScale.pt(400))
+        .onChange(of: currency) { draft = "" }
+    }
+
+    private func summary(cur: Double, progress: Double) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 18) {
                 GoalRing(progress: progress, lineWidth: 10).frame(width: UIScale.pt(96), height: UIScale.pt(96))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("🎯 \(name)").font(.s(.headline))
+                    Text("🎯 \(Goal.title(goals[currency], currency))").font(.s(.headline))
                     Text(Goal.fmt(cur, currency)).font(.system(size: UIScale.pt(24), weight: .semibold, design: .rounded)).monospacedDigit()
                     Text("목표 \(Goal.fmt(amount, currency)) · \(Fmt.pct(progress, signed: false))")
                         .font(.s(.callout)).foregroundStyle(.secondary).monospacedDigit()
@@ -135,39 +221,14 @@ struct GoalDetail: View {
             MilestoneBar(progress: progress, amount: amount, currency: currency)
             Text("총자산(주식 + 현금, 두 증권사 합산) 기준 · 환율은 실시간")
                 .font(.s(.caption2)).foregroundStyle(.tertiary)
-            Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { editing.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: UIScale.pt(10), weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(editing ? 90 : 0))
-                        Text("목표 수정").font(.s(.callout))
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                if editing { editor.padding(.top, 8).font(.s(.callout)) }
-            }
         }
-        .padding(18)
-        .frame(width: UIScale.pt(400))
     }
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("이름").frame(width: 50, alignment: .leading)
-                TextField("예: 1억 모으기", text: $name).textFieldStyle(.roundedBorder)
-            }
-            HStack {
-                Text("통화").frame(width: 50, alignment: .leading)
-                SegmentedPicker(selection: $currency, options: ["KRW", "USD", "SGD"])
+                TextField(currency == "KRW" ? "예: 1억 모으기" : "예: Millionaire", text: $goals[currency].name).textFieldStyle(.roundedBorder)
             }
             HStack {
                 Text("금액").frame(width: 50, alignment: .leading)
@@ -181,11 +242,13 @@ struct GoalDetail: View {
             }
             HStack(spacing: 6) {
                 ForEach(Goal.presets(currency), id: \.self) { v in
-                    Button(Goal.fmt(v, currency)) { amount = v; draft = "" }
+                    Button(Goal.fmt(v, currency)) { setAmount(v) }
                         .buttonStyle(.bordered).controlSize(.small)
                         .tint(v == amount ? .accentColor : nil)
                 }
             }
+            Text("목표는 통화마다 따로 저장돼요 — 표시 통화를 바꾸면 그 통화의 목표가 나와요")
+                .font(.s(.caption2)).foregroundStyle(.tertiary)
             Toggle("대시보드·메뉴바에 목표 표시", isOn: $enabled).font(.s(.caption))
         }
     }
@@ -205,7 +268,12 @@ struct GoalDetail: View {
     }
 
     private func applyDraft() {
-        if let v = parsedDraft { amount = v; draft = "" }
+        if let v = parsedDraft { setAmount(v) }
+    }
+
+    private func setAmount(_ v: Double) {
+        goals[currency].amount = v
+        draft = ""
     }
 }
 
@@ -247,20 +315,20 @@ struct MilestoneBar: View {
 /// One-line goal bar for the menu bar popover.
 struct GoalMiniBar: View {
     let portfolio: Portfolio
-    @AppStorage(Goal.amountKey) private var amount = 1e8
-    @AppStorage(Goal.currencyKey) private var currency = "KRW"
-    @AppStorage(Goal.nameKey) private var name = "1억 모으기"
+    @AppStorage(Goals.key) private var goals = Goals()
     @AppStorage(Goal.enabledKey) private var enabled = true
 
     var body: some View {
-        if enabled, amount > 0 {
+        let currency = portfolio.displayCurrency
+        let goal = goals[currency]
+        if enabled, goal.amount > 0 {
             let cur = Goal.current(portfolio, currency: currency)
-            let progress = cur / amount
+            let progress = cur / goal.amount
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("🎯 \(name)").font(.s(.caption).weight(.semibold))
+                    Text("🎯 \(Goal.title(goal, currency))").font(.s(.caption).weight(.semibold))
                     Spacer()
-                    Text("\(Goal.fmt(cur, currency)) / \(Goal.fmt(amount, currency)) · \(Fmt.pct(progress, signed: false))")
+                    Text("\(Goal.fmt(cur, currency)) / \(Goal.fmt(goal.amount, currency)) · \(Fmt.pct(progress, signed: false))")
                         .font(.s(.caption)).monospacedDigit().foregroundStyle(.secondary)
                 }
                 GeometryReader { g in
