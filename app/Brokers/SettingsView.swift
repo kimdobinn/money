@@ -171,6 +171,8 @@ struct DisplayTab: View {
     @EnvironmentObject var model: AppModel
     @AppStorage(UIScale.key) private var fontScale = 1.0
     @AppStorage(PortfolioLayout.key) private var layout = PortfolioLayout.a.rawValue
+    @AppStorage(FunFacts.enabledKey) private var funFacts = true
+    @AppStorage(CurrencyOrder.key) private var currencyOrder = CurrencyOrder.standard
     @AppStorage(MenuBarMode.key) private var menuBarMode = ""
     @AppStorage(MenuBarMode.symbolsKey) private var menuBarSymbols = "QLD"
 
@@ -192,8 +194,9 @@ struct DisplayTab: View {
                 }
             }
             Picker("표시 통화", selection: bind(s?.displayCurrency ?? "SGD", key: "displayCurrency")) {
-                Text("SGD (S$)").tag("SGD"); Text("USD ($)").tag("USD"); Text("KRW (₩)").tag("KRW")
+                ForEach(CurrencyOrder.parse(currencyOrder)) { Text("\($0.label) (\($0.symbol))").tag($0.rawValue) }
             }
+            CurrencyOrderPicker(order: $currencyOrder)
             Picker("메뉴바 표시", selection: Binding(get: { menuBarMode.isEmpty ? (s?.menuBarStyle ?? "both") : menuBarMode },
                                                  set: { menuBarMode = $0 })) {
                 ForEach(MenuBarMode.options, id: \.0) { Text($0.1).tag($0.0) }
@@ -208,6 +211,13 @@ struct DisplayTab: View {
             }
             Picker("데모 데이터", selection: bind(s?.demoMode ?? "auto", key: "demoMode")) {
                 Text("자동 (계정 연결 전까지)").tag("auto"); Text("항상 켜기").tag("on"); Text("끄기").tag("off")
+            }
+            Toggle(isOn: $funFacts) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("재미있는 사실 보기")
+                    Text("내 포트폴리오로 만든 짧은 이야기를 돌아가며 보여줘요. 숫자는 앱이 계산하고 문구는 Claude가 하루 한 번쯤 새로 써요.")
+                        .font(.s(.caption)).foregroundStyle(.secondary)
+                }
             }
             Toggle("로그인 시 자동 실행", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
             UpdateSection()

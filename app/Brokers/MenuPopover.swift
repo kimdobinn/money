@@ -50,6 +50,7 @@ struct MenuPopover: View {
             }
 
             GoalMiniBar(portfolio: p)
+            if let f = model.funFacts { FunFactCard(facts: f, compact: true) }
             BrokerSplitBar(brokers: p.brokers, money: m)
             if let k = p.brokers.first(where: { $0.id == "toss" })?.krw {
                 HStack(spacing: 6) {
@@ -277,18 +278,6 @@ struct StatusDots: View {
         }
         if let m = b.message { s += "\n\(m)" }
         return s
-    }
-}
-
-struct CurrencyPicker: View {
-    let selection: String
-    let onChange: (DisplayCurrency) -> Void
-
-    var body: some View {
-        SegmentedPicker(selection: Binding(
-            get: { DisplayCurrency(rawValue: selection) ?? .SGD },
-            set: { onChange($0) }
-        ), options: DisplayCurrency.allCases.map { ($0, $0.label) })
     }
 }
 

@@ -150,6 +150,7 @@ class CloudSync:
                 "portfolio": _dumps(portfolio),
                 "watchlist": _dumps(await asyncio.to_thread(eng.watchlist_view)),
                 "status": _dumps({**eng.status(), "cloud": None}),
+                "funfacts": _dumps(await asyncio.to_thread(eng.funfacts.view)),
             }
             if self._changed("live", fields["portfolio"] + fields["watchlist"] + sig):
                 token = await self._id_token(http, s)

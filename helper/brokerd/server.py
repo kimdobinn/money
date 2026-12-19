@@ -49,6 +49,22 @@ def portfolio():
     return engine.portfolio()
 
 
+@app.get("/v1/funfacts")
+def funfacts():
+    return engine.funfacts.view()
+
+
+@app.post("/v1/funfacts")
+async def funfacts_write(body: dict = Body(default={}), x_brokers_token: str | None = Header(None)):
+    """goals: {"KRW": {"amount": …}} from the app. rewrite: ask Claude for a new set (busy until done)."""
+    _auth(x_brokers_token)
+    if isinstance(body.get("goals"), dict):
+        engine.funfacts.set_goals(body["goals"])
+    if body.get("rewrite"):
+        engine.funfacts.start_write()
+    return await asyncio.to_thread(engine.funfacts.view)
+
+
 @app.get("/v1/history")
 def history(range: str = "1M"):  # noqa: A002
     return engine.history(range.upper())

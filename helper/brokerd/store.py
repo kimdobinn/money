@@ -80,6 +80,9 @@ class Store:
             )
             self.db.commit()
 
+    def closes(self, symbol: str):
+        return self._x("SELECT date, close FROM candles_d WHERE symbol=? AND close > 0 ORDER BY date", (symbol,))
+
     def save_trades(self, trades: list[dict]):
         with self.lock:
             self.db.executemany(

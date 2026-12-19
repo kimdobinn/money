@@ -18,6 +18,7 @@ final class AppModel: ObservableObject {
     @Published var gatewayLaunching = false
     @Published var retryResult: [String: RetryResult] = [:]
     @Published var watchlist: WatchlistResponse?
+    @Published var funFacts: FunFacts?
     /// Signed-in Google account (shared with the helper via cloud.json).
     @Published var cloud: CloudSession? = CloudSession.load()
     /// True while numbers come from Firestore because this Mac has no helper.
@@ -58,6 +59,12 @@ final class AppModel: ObservableObject {
         })
         loops.append(Task { [weak self] in
             while !Task.isCancelled {
+                await self?.loadFunFacts()
+                try? await Task.sleep(for: .seconds(self?.funFacts == nil ? 10 : 60))
+            }
+        })
+        loops.append(Task { [weak self] in
+            while !Task.isCancelled {
                 await self?.loadHistory()
                 WidgetCenter.shared.reloadAllTimelines()
                 try? await Task.sleep(for: .seconds(300))
@@ -94,6 +101,7 @@ final class AppModel: ObservableObject {
             else { throw CloudError.noData }
             if p != portfolio { portfolio = p }
             if let w = doc.decode(WatchlistResponse.self, "watchlist"), w != watchlist { watchlist = w }
+            if let f = doc.decode(FunFacts.self, "funfacts"), f != funFacts { funFacts = f }
             if let st = doc.decode(HelperStatus.self, "status"), st != status { status = st }
             cloudUpdated = doc.date("updated")
             lastUpdate = cloudUpdated
@@ -200,6 +208,26 @@ final class AppModel: ObservableObject {
     private func viewOnly() -> Bool {
         if cloudMode { flash(Self.viewOnly) }
         return cloudMode
+    }
+
+    /// Also tells the helper the goals, so it can work out what it takes to reach them.
+    func loadFunFacts(rewrite: Bool = false) async {
+        guard !cloudMode, helperReachable else { return }  // viewer Macs get them with the portfolio
+        let goals = Goals.load().items.filter { $0.value.amount > 0 }.mapValues { ["amount": $0.amount] }
+        if let f: FunFacts = try? await api.write("POST", "v1/funfacts", body: ["goals": goals, "rewrite": rewrite]),
+           f != funFacts { funFacts = f }
+    }
+
+    /// Ask Claude for a new set and wait until it is written (about half a minute).
+    func rewriteFunFacts() async {
+        if viewOnly() { return }
+        let before = funFacts?.writtenAt
+        await loadFunFacts(rewrite: true)
+        for _ in 0..<90 where funFacts?.busy == true {
+            try? await Task.sleep(for: .seconds(3))
+            await loadFunFacts()
+        }
+        flash(funFacts?.writtenAt != before ? "새 이야기를 가져왔어요 ✨" : "새로 쓰지 못했어요 — 잠시 후 다시 시도해주세요")
     }
 
     func loadWatchlist() async {
@@ -311,6 +339,7 @@ final class AppModel: ObservableObject {
             status = s
             await loadPortfolio()
             WidgetCenter.shared.reloadAllTimelines()
+            await loadFunFacts()
         } catch {
             flash(error.localizedDescription)
         }

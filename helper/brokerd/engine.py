@@ -20,6 +20,7 @@ from .connectors import ibkr_web
 from .connectors.ibkr_web import WebApiConnector
 from .connectors.toss import TossClient, TossConnector
 from .demo import Demo
+from .funfacts import FunFacts
 from .fxcost import KRWCost
 from .history import TOSS_TYPES, normalize_toss
 from .models import BrokerSnapshot, Leg, Quote
@@ -72,6 +73,7 @@ class Engine:
         self._flex_kick = asyncio.Event()
         self._holdings_kick = asyncio.Event()
         self._quote_kick = asyncio.Event()
+        self.funfacts = FunFacts(self)
         self.cloud = CloudSync(self)
 
     # ---- lifecycle ---------------------------------------------------------
@@ -87,6 +89,7 @@ class Engine:
             self._auto_backfill(),
             self._watch_loop(),
             self.cloud.run(),
+            self.funfacts.run(),
             *([self.webapi.run()] if self.webapi else []),
         ):
             self._tasks.append(asyncio.create_task(coro))

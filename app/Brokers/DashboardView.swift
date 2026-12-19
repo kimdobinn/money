@@ -32,6 +32,9 @@ struct DashboardView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if p.demo { DemoBanner() }
                         header(p)
+                        if let f = model.funFacts {
+                            FunFactCard(facts: f, rewrite: model.cloudMode || p.demo ? nil : { Task { await model.rewriteFunFacts() } })
+                        }
                         PortfolioLayoutView(p: p, layout: layout)
                     }
                     .padding(20)
