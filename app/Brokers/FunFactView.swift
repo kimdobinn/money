@@ -7,22 +7,30 @@ struct FunFact: Codable, Identifiable, Equatable {
     var label: String
     var emoji: String
     var text: String
+    var labelEn: String?
+    var textEn: String?
+
+    func text(_ lang: String) -> String { lang == "en" ? textEn ?? text : text }
+    func label(_ lang: String) -> String { lang == "en" ? labelEn ?? label : label }
 }
 
 struct FunFacts: Codable, Equatable {
     static let enabledKey = "funFactsEnabled"
+    static let languageKey = "funFactsLanguage"  // "ko" | "en"
     var items: [FunFact]
     var busy: Bool
     var writtenAt: Double?
 }
 
-/// Shows one fact at a time and moves on every few seconds; hovering pauses, clicking goes to the next one.
+/// A slim strip that shows one fact at a time and moves on every few seconds; hovering pauses, clicking goes to
+/// the next one.
 struct FunFactCard: View {
     let facts: FunFacts
     var compact = false
     /// nil on Macs that only view (the wording is made on the Mac running the helper).
     var rewrite: (() -> Void)?
     @AppStorage(FunFacts.enabledKey) private var enabled = true
+    @AppStorage(FunFacts.languageKey) private var lang = "ko"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var current: String?
     @State private var hovering = false
@@ -33,28 +41,33 @@ struct FunFactCard: View {
     var body: some View {
         if enabled, !facts.items.isEmpty {
             let f = facts.items[index]
-            HStack(spacing: compact ? 8 : 14) {
+            HStack(spacing: 10) {
                 ZStack(alignment: .leading) {
-                    content(f)
-                        .id(f.id)
+                    // reserves room for the longest fact, so the page below never jumps when a line wraps
+                    line(facts.items.max { $0.text(lang).count < $1.text(lang).count } ?? f).hidden().accessibilityHidden(true)
+                    line(f)
+                        .id(f.id + lang)
                         .transition(reduceMotion ? .opacity : .asymmetric(
-                            insertion: .offset(y: 14).combined(with: .opacity), removal: .offset(y: -14).combined(with: .opacity)))
+                            insertion: .offset(y: 8).combined(with: .opacity), removal: .offset(y: -8).combined(with: .opacity)))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { step(1) }
+                .help("\(f.label(lang)) · " + (lang == "en" ? "click for the next one" : "클릭하면 다음 이야기"))
                 if !compact { controls }
             }
-            .padding(.horizontal, compact ? 10 : 16).padding(.vertical, compact ? 8 : 10)
-            .background(tint(f.kind).opacity(f.kind == "milestone" ? 0.16 : 0.08), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(tint(f.kind).opacity(0.25)))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, compact ? 8 : 12).padding(.vertical, compact ? 5 : 6)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
             .onHover { hovering = $0 }
             .contextMenu {
+                Picker("언어", selection: $lang) {
+                    Text("한국어").tag("ko"); Text("English").tag("en")
+                }
+                .pickerStyle(.inline)
                 if let rewrite { Button("새로 쓰기", action: rewrite).disabled(facts.busy) }
                 Button("재미있는 사실 숨기기") { enabled = false }
             }
-            .help(compact ? "클릭하면 다음 이야기" : "클릭하면 다음 이야기 · 설정 > 표시에서 끌 수 있어요")
             .task(id: "\(f.id)|\(hovering)") {
                 guard !hovering else { return }
                 try? await Task.sleep(for: .seconds(Self.seconds))
@@ -63,52 +76,40 @@ struct FunFactCard: View {
         }
     }
 
-    private func content(_ f: FunFact) -> some View {
-        HStack(spacing: compact ? 8 : 12) {
-            Text(f.emoji).font(.system(size: UIScale.pt(compact ? 18 : 26)))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(f.label).font(.s(.caption2).weight(.semibold)).foregroundStyle(tint(f.kind))
-                Text(f.text).font(.s(compact ? .caption : .callout).weight(.medium))
-                    .lineLimit(compact ? 3 : 2).minimumScaleFactor(0.85)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func line(_ f: FunFact) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(f.emoji)
+            Text(f.text(lang)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        // same height for one- and two-line facts, so the page below does not jump
-        .frame(minHeight: UIScale.pt(compact ? 46 : 48), alignment: .leading)
+        .font(.s(.caption))
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
+            Button(lang == "en" ? "한" : "EN") { withAnimation(.snappy(duration: 0.25)) { lang = lang == "en" ? "ko" : "en" } }
+                .font(.s(.caption2).weight(.semibold))
+                .help(lang == "en" ? "한국어로 보기" : "Switch to English")
             Button { step(-1) } label: { Image(systemName: "chevron.left") }.help("이전")
             Button { step(1) } label: { Image(systemName: "chevron.right") }.help("다음")
             if let rewrite {
                 Button(action: rewrite) {
-                    if facts.busy { ProgressView().controlSize(.mini) } else { Image(systemName: "sparkles") }
+                    // same box for both, so the strip keeps its size while Claude is writing
+                    Image(systemName: "sparkles").opacity(facts.busy ? 0 : 1)
+                        .overlay { if facts.busy { ProgressView().controlSize(.mini) } }
                 }
                 .disabled(facts.busy)
                 .help(facts.busy ? "Claude가 새로 쓰는 중이에요…" : "Claude가 새로 써요 (30초쯤 걸려요)")
             }
         }
         .buttonStyle(.borderless)
-        .font(.s(.caption))
+        .font(.s(.caption2))
         .foregroundStyle(.secondary)
-        .opacity(hovering || facts.busy ? 1 : 0.35)
+        .opacity(hovering || facts.busy ? 1 : 0.45)
     }
 
     private func step(_ n: Int) {
         let c = facts.items.count
         guard c > 1 else { return }
         withAnimation(.snappy(duration: 0.35)) { current = facts.items[(index + n + c) % c].id }
-    }
-
-    private func tint(_ kind: String) -> Color {
-        switch kind {
-        case "milestone": return .orange
-        case "next": return .green
-        case "whatif": return .purple
-        case "world": return .teal
-        case "record": return .blue
-        default: return .pink
-        }
     }
 }

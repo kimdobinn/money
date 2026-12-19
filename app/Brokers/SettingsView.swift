@@ -172,6 +172,7 @@ struct DisplayTab: View {
     @AppStorage(UIScale.key) private var fontScale = 1.0
     @AppStorage(PortfolioLayout.key) private var layout = PortfolioLayout.a.rawValue
     @AppStorage(FunFacts.enabledKey) private var funFacts = true
+    @AppStorage(FunFacts.languageKey) private var funFactsLanguage = "ko"
     @AppStorage(CurrencyOrder.key) private var currencyOrder = CurrencyOrder.standard
     @AppStorage(MenuBarMode.key) private var menuBarMode = ""
     @AppStorage(MenuBarMode.symbolsKey) private var menuBarSymbols = "QLD"
@@ -217,6 +218,11 @@ struct DisplayTab: View {
                     Text("재미있는 사실 보기")
                     Text("내 포트폴리오로 만든 짧은 이야기를 돌아가며 보여줘요. 숫자는 앱이 계산하고 문구는 Claude가 하루 한 번쯤 새로 써요.")
                         .font(.s(.caption)).foregroundStyle(.secondary)
+                }
+            }
+            if funFacts {
+                Picker("재미있는 사실 언어", selection: $funFactsLanguage) {
+                    Text("한국어").tag("ko"); Text("English").tag("en")
                 }
             }
             Toggle("로그인 시 자동 실행", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
