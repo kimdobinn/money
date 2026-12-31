@@ -197,7 +197,7 @@ class ChatRelay:
         await flush(True)  # tells the viewer the helper picked it up
         try:
             async for ev in self.chat.send(f.get("conversationId") or None, (f.get("message") or "").strip(),
-                                           goal, f.get("model")):
+                                           goal, f.get("model"), f.get("report")):
                 t = ev.get("type")
                 if t == "start":
                     st["conversationId"], st["title"] = ev.get("conversationId") or "", ev.get("title") or ""

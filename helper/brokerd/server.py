@@ -202,7 +202,8 @@ async def chat_send(body: dict = Body(...), x_brokers_token: str | None = Header
     async def run():
         cid = None
         try:
-            async for ev in chat.send(body.get("conversationId"), text, body.get("goal"), body.get("model")):
+            async for ev in chat.send(body.get("conversationId"), text, body.get("goal"), body.get("model"),
+                                      body.get("report")):
                 if ev.get("type") == "start":
                     cid = ev.get("conversationId")
                     _chat_tasks[cid] = task

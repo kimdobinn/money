@@ -34,6 +34,30 @@ private struct ChatEvent: Decodable {
     var message: String?
 }
 
+/// Ready-made reports. The chat shows `title`; the helper turns `key` into the numbers and the writing
+/// instructions (helper/brokerd/report.py).
+struct ChatReport: Identifiable {
+    let key: String
+    let title: String
+    let icon: String
+    var id: String { key }
+
+    /// January and February still offer last year's reports, the first days of a month the previous month's.
+    static func available(_ now: Date = Date()) -> [ChatReport] {
+        let cal = Calendar(identifier: .gregorian)
+        let c = cal.dateComponents([.year, .month], from: now)
+        let year = (c.month ?? 1) <= 2 ? (c.year ?? 0) - 1 : (c.year ?? 0)
+        let m = cal.dateComponents([.year, .month], from: cal.date(byAdding: .day, value: -5, to: now) ?? now)
+        let month = m.month ?? 1
+        return [
+            ChatReport(key: "year:\(year)", title: "\(year)년 연간 리포트 (쉬운 버전)", icon: "sparkles"),
+            ChatReport(key: String(format: "month:%04d-%02d", m.year ?? 0, month), title: "\(month)월 리포트", icon: "calendar"),
+            ChatReport(key: "grades:\(year)", title: "\(year)년 투자 성적표", icon: "graduationcap"),
+            ChatReport(key: "trades:\(year)", title: "\(year)년 베스트 & 워스트 거래", icon: "trophy"),
+        ]
+    }
+}
+
 @MainActor
 final class ChatModel: ObservableObject {
     /// One per app, not per view: switching tabs or closing the window destroys ChatView, and a reply
@@ -141,7 +165,15 @@ final class ChatModel: ObservableObject {
         task?.cancel()
     }
 
-    func send(_ text: String) {
+    /// Each report gets its own conversation, so it's easy to find again and starts fresh.
+    func start(_ report: ChatReport) {
+        guard !streaming else { return }
+        currentId = nil
+        messages = []
+        send(report.title, report: report.key)
+    }
+
+    func send(_ text: String, report: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !streaming else { return }
         error = nil
@@ -149,7 +181,7 @@ final class ChatModel: ObservableObject {
         streaming = true
         streamText = ""
         streamTools = []
-        task = Task { await self.stream(text) }
+        task = Task { await self.stream(text, report) }
     }
 
     private func goalContext() -> [String: Any]? {
@@ -159,8 +191,8 @@ final class ChatModel: ObservableObject {
         return ["goals": goals.map { ["name": Goal.title($0.value, $0.key), "amount": $0.value.amount, "currency": $0.key] as [String: Any] }]
     }
 
-    private func stream(_ text: String) async {
-        if let r = remote { await streamRemote(r, text); return }
+    private func stream(_ text: String, _ report: String?) async {
+        if let r = remote { await streamRemote(r, text, report); return }
         defer {
             streaming = false
             task = nil
@@ -173,6 +205,7 @@ final class ChatModel: ObservableObject {
         var body: [String: Any] = ["message": text, "model": UserDefaults.standard.string(forKey: "chatModel") ?? "sonnet"]
         if let id = currentId { body["conversationId"] = id }
         if let g = goalContext() { body["goal"] = g }
+        if let report { body["report"] = report }
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
             let (bytes, resp) = try await URLSession.shared.bytes(for: req)
@@ -249,13 +282,14 @@ final class ChatModel: ObservableObject {
         catch { self.error = error.localizedDescription }
     }
 
-    private func streamRemote(_ r: CloudSession, _ text: String) async {
+    private func streamRemote(_ r: CloudSession, _ text: String, _ report: String?) async {
         let rid = UUID().uuidString
         remoteRequest = (r, rid)
         defer { streaming = false; task = nil; remoteRequest = nil }
         var f: [String: Any] = ["op": "send", "message": text, "created": Date().timeIntervalSince1970,
                                 "model": UserDefaults.standard.string(forKey: "chatModel") ?? "sonnet"]
         if let id = currentId { f["conversationId"] = id }
+        if let report { f["report"] = report }
         if let g = goalContext(), let d = try? JSONSerialization.data(withJSONObject: g) { f["goal"] = String(decoding: d, as: UTF8.self) }
         do {
             try await CloudClient.shared.put(r, "chatReq/presence", fields: ["until": Date().timeIntervalSince1970 + 180])
@@ -420,7 +454,7 @@ struct ChatView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if chat.messages.isEmpty && !chat.streaming {
-                        EmptyChat(available: chat.claudeAvailable) { q in chat.send(q) }
+                        EmptyChat(available: chat.claudeAvailable, report: chat.start) { q in chat.send(q) }
                     }
                     ForEach(chat.messages) { m in
                         MessageRow(message: m)
@@ -481,6 +515,17 @@ struct ChatView: View {
             .fixedSize()
             .padding(.bottom, 6)
             .help("모델 — Haiku: 가장 빠름 · Sonnet: 기본 · Opus: 복잡한 분석용 (Max 사용량을 더 씀)")
+            Menu {
+                ForEach(ChatReport.available()) { rep in
+                    Button { chat.start(rep) } label: { Label(rep.title, systemImage: rep.icon) }
+                }
+            } label: {
+                Label("리포트", systemImage: "doc.text.image")
+            }
+            .fixedSize()
+            .padding(.bottom, 6)
+            .disabled(chat.streaming || !chat.claudeAvailable)
+            .help("새 대화에 리포트를 만들어요")
             TextField("포트폴리오에 대해 물어보세요…", text: $input, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.s(.body))
@@ -517,6 +562,7 @@ struct ChatView: View {
 
 private struct EmptyChat: View {
     let available: Bool
+    let report: (ChatReport) -> Void
     let ask: (String) -> Void
     private let suggestions = [
         "내 포트폴리오 요약해줘",
@@ -534,6 +580,19 @@ private struct EmptyChat: View {
                 Label("Claude Code CLI(claude)를 찾을 수 없어요. 설치하고 터미널에서 `claude`로 로그인해주세요.", systemImage: "exclamationmark.triangle")
                     .font(.s(.callout)).foregroundStyle(.orange)
             }
+            Text("리포트 만들기").font(.s(.headline)).padding(.top, 4)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(ChatReport.available()) { rep in
+                    Button { report(rep) } label: {
+                        Label(rep.title, systemImage: rep.icon)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    .disabled(!available)
+                }
+            }
+            Text("물어보기").font(.s(.headline)).padding(.top, 4)
             FlowRow(items: suggestions) { s in
                 Button(s) { ask(s) }.buttonStyle(.bordered).controlSize(.regular)
             }

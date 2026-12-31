@@ -15,6 +15,7 @@ from typing import AsyncIterator
 
 from .chat_tools import context_block
 from .config import APP_DIR
+from .report import Reports, parse as parse_report
 
 log = logging.getLogger("brokerd.chat")
 
@@ -67,6 +68,7 @@ TOOL_LABELS = {
     "get_price_chart": "가격 차트 확인", "get_watchlist": "관심 종목 확인", "search_symbols": "종목 검색",
     "get_connection_status": "연결 상태 확인", "memory_list": "기억 확인", "memory_save": "기억 저장",
     "memory_update": "기억 수정", "memory_delete": "기억 삭제", "WebSearch": "웹 검색", "WebFetch": "웹 페이지 읽기",
+    "report": "리포트 숫자 계산",
 }
 
 
@@ -82,11 +84,14 @@ class Chat:
         self.engine = engine
         self.store = engine.store
         self._busy: set[str] = set()
+        self.reports = Reports(engine)
 
     def available(self) -> dict:
         return {"claude": _claude_path() is not None}
 
-    async def send(self, conv_id: str | None, text: str, goal: dict | None, model: str | None = None) -> AsyncIterator[dict]:
+    async def send(self, conv_id: str | None, text: str, goal: dict | None, model: str | None = None,
+                   report: str | None = None) -> AsyncIterator[dict]:
+        """report: key of a ready-made report (see report.py); `text` is then only what the chat shows."""
         claude = _claude_path()
         if not claude:
             yield {"type": "error", "message": "Claude Code CLI(claude)를 찾을 수 없어요 — 설치 후 로그인해주세요"}
@@ -99,14 +104,17 @@ class Chat:
             return
         self._busy.add(cid)
         try:
-            prompt = text
-            if new:
-                ctx = context_block(self.engine.portfolio(), self.store.memories(), goal)
-                prompt = f"{ctx}\n\n{text}"
             session = conv["sessionId"] if conv else str(uuid.uuid4())
             self.store.conversation_upsert(cid, session, _title(text))
             self.store.message_add(cid, "user", text)
             yield {"type": "start", "conversationId": cid, "title": _title(text) if new else conv["title"]}
+            prompt = text
+            if parse_report(report):
+                yield {"type": "tool", "name": "report", "label": tool_label("report")}
+                prompt = await self.reports.prompt(report, text)
+            if new:
+                ctx = context_block(self.engine.portfolio(), self.store.memories(), goal)
+                prompt = f"{ctx}\n\n{prompt}"
             async for ev in self._run(claude, session, new, prompt, cid, model if model in MODELS else "sonnet"):
                 yield ev
         finally:
