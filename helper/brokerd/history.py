@@ -125,14 +125,16 @@ async def backfill_intraday(engine, all_trades, current, trades_by) -> int:
     rows = []
     for h in hours:
         d = datetime.fromtimestamp(h, ny).date().isoformat()
-        total = 0.0
+        total, whole = 0.0, True
         for key, s in series.items():
             if h in s:
                 last[key] = s[h]
             qty = current.get(key, 0.0) - sum(q for td, q in trades_by.get(key, []) if td > d)
             if qty > 1e-9 and key in last:
                 total += qty * last[key] * fx[key[1]]
-        if total > 0:
+            elif qty > 1e-9 and s:
+                whole = False  # its first price comes later; a partial total would look like a crash
+        if total > 0 and whole:
             rows.append((h, round(total, 2)))
     engine.store.put_hourly(rows)
     return len(rows)

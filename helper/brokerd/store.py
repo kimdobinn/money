@@ -88,14 +88,12 @@ class Store:
             self.db.executemany(
                 "INSERT OR REPLACE INTO trades VALUES(:id,:broker,:symbol,:currency,:qty,:price,:date)", trades
             )
+            # Toss lists a trade without a price until it settles, then under a new id: drop the first copy.
+            self.db.execute(
+                "DELETE FROM trades WHERE price IS NULL AND EXISTS (SELECT 1 FROM trades s WHERE s.price IS NOT NULL "
+                "AND s.broker=trades.broker AND s.symbol=trades.symbol AND s.qty=trades.qty AND s.date=trades.date)"
+            )
             self.db.commit()
-
-    def trade_flows(self):
-        """(date, currency, qty, price) ordered by date; price is NULL for splits/transfers."""
-        return self._x("SELECT date, currency, qty, price FROM trades ORDER BY date")
-
-    def trade_symbols(self):
-        return self._x("SELECT broker, symbol, currency, qty, price FROM trades ORDER BY date")
 
     def all_trades(self):
         return self._x("SELECT broker, symbol, currency, qty, date FROM trades ORDER BY date")

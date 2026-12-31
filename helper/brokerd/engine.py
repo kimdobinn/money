@@ -6,13 +6,14 @@ import json
 import logging
 import time
 from bisect import bisect_right
+from collections import defaultdict
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import aggregate, keychain
+from . import aggregate, keychain, report
 from .config import Settings
 from .cloud import CloudSync
 from .connectors.ibkr import FlexConnector, GatewayConnector
@@ -260,17 +261,18 @@ class Engine:
         since_ts = int(time.time()) - days * 86400
         # Live rows recorded before the most recently added broker joined only hold part of the
         # portfolio; the backfill (which now includes that broker) covers that time instead.
-        joined = max(
-            (int(v) for s in self.broker_snapshots()
-             if (v := self.store.meta_get(f"first_seen:{s.broker}")) and v.isdigit()),
-            default=0,
-        )
+        joined = self._joined()
         joined_day = datetime.fromtimestamp(joined, NY).date().isoformat() if joined else ""
         dense: dict[int, tuple[int, float, float | None]] = {}
         if bucket:
             for ts, v, c in self.store.snapshots_since(max(since_ts, joined)):
                 dense[ts // bucket] = (ts, v, c)
+            daily = {d: v for d, v, _, _ in self.store.daily_since(
+                datetime.fromtimestamp(since_ts, NY).date().isoformat())}
             for ts, v in self.store.hourly_since(since_ts):
+                whole = daily.get(datetime.fromtimestamp(ts, NY).date().isoformat())
+                if whole and v < whole * 0.7:
+                    continue  # rebuilt before every holding had a price yet
                 dense.setdefault(ts // bucket, (ts, v, None))
         rows = sorted(dense.values())
         pts = [
@@ -280,8 +282,8 @@ class Engine:
         if not intraday:
             covered = {datetime.fromtimestamp(ts, NY).date().isoformat() for ts, _, _ in rows}
             since = (now.date() - timedelta(days=days)).isoformat()
-            pts += [
-                {"t": f"{d}T21:00:00+00:00", "valueUSD": v, "costUSD": c}
+            pts += [  # drawn at the market close, but a live day's value is its last snapshot
+                {"t": f"{d}T21:00:00+00:00", "valueUSD": v, "costUSD": c, "until": f"{d}T23:59:59"}
                 for d, v, c, src in self.store.daily_since(since)
                 if d not in covered and not (src == "live" and d < joined_day)
             ]
@@ -290,61 +292,140 @@ class Engine:
         self._add_invested(pts)
         return {"range": rng, "intraday": intraday, "points": pts}
 
+    def _joined(self) -> int:
+        """When the most recently added broker first delivered data (unix time)."""
+        return max(
+            (int(v) for s in self.broker_snapshots()
+             if (v := self.store.meta_get(f"first_seen:{s.broker}")) and v.isdigit()),
+            default=0,
+        )
+
     def _add_invested(self, pts: list[dict]) -> None:
         """Net money put into stocks as of each point (buys − sells at fill price), so the app can
         chart 투자수익 = 평가금액 − 순투입액 without the jumps from new deposits. Includes realized gains."""
         fx = self.fx_to_usd()
-        dates: list[str] = []
-        cum: list[float] = []
-        flows = self.store.trade_flows()
-        rows = self.store.trade_symbols()
-        trade_brokers = {r[0] for r in rows}
-        net: dict[tuple[str, str], float] = {}
-        first_px: dict[tuple[str, str], float] = {}
-        for _, sym, ccy, qty, px in rows:
-            net[(sym, ccy)] = net.get((sym, ccy), 0.0) + qty
-            if px is not None:
-                first_px.setdefault((sym, ccy), px)
-        held: dict[tuple[str, str], float] = {}
-        avg: dict[tuple[str, str], float] = {}
-        late: list[tuple[int, float]] = []  # (from date, USD) for brokers without trade history
+        today = datetime.now(NY).date().isoformat()
+        trades = self.store.trades(limit=1_000_000)
+        trade_brokers = {t["broker"] for t in trades}
+        # Trades not settled yet have no price: use that day's close (or the live price).
+        closes = {}
+        for sym in {t["symbol"] for t in trades if t["price"] is None}:
+            closes[sym] = [(d, c) for d, c in self.store.closes(sym) if d < today]
+            if q := self.quotes.get(sym):
+                closes[sym].append((today, q.price))
+        # A settlement date minus one business day can land after the real trade when a holiday is near.
+        evs = report.events([{**t, "date": min(t["date"][:10], today)} for t in trades], report.Prices(closes))
+        # Shares held before the first recorded trade have no buy in the records; count them as
+        # invested at their first known fill price.
+        opening = report.openings(evs)
+        total = sum(q * px * fx.get(k[2], 0.0) for k, (q, px) in opening.items())
+        held = defaultdict(float, {k: q for k, (q, _) in opening.items()})   # what the records say is held now
+        cost = defaultdict(float, {k: q * px for k, (q, px) in opening.items()})
+        groups: dict[tuple, list[float]] = defaultdict(lambda: [0.0, 0.0])  # trade → money in, change in cost basis
+        for e in evs:
+            k, rate = (e["broker"], e["symbol"], e["currency"]), fx.get(e["currency"], 0.0)
+            if e["kind"] == "trade":  # splits / transfers move no money
+                was = cost[k]
+                if e["qty"] < 0 and held[k] > 1e-9:
+                    cost[k] *= max(0.0, 1 + e["qty"] / held[k])
+                else:
+                    cost[k] += e["qty"] * e["price"]
+                g = groups[(e["date"], *k)]
+                g[0] += e["qty"] * e["price"] * rate
+                g[1] += (cost[k] - was) * rate
+            held[k] += e["qty"]
+        flows = self._flow_times([(k[0], a, c) for k, (a, c) in groups.items()])
+        late: list[tuple[int, float]] = []  # (from unix time, USD): money the trade records don't show
         for s in self.broker_snapshots():
-            if s.broker in trade_brokers:
-                for leg in s.legs:
-                    k = (leg.symbol, leg.currency)
-                    held[k] = held.get(k, 0.0) + leg.quantity
-                    avg.setdefault(k, leg.avg_cost)
+            if s.broker in trade_brokers and s.legs:
+                # IBKR's trade report runs a day or two behind: shares bought or sold since then
+                legs = {(s.broker, l.symbol, l.currency): l for l in s.legs}
+                last = max((e["date"] for e in evs if e["broker"] == s.broker), default=today)
+                amt = 0.0
+                for k in set(legs) | {k for k in held if k[0] == s.broker}:
+                    l, rate = legs.get(k), fx.get(k[2], 0.0)
+                    more = (l.quantity if l else 0.0) - held[k]
+                    q = self.quotes.get(k[1])
+                    if more > 1e-3:
+                        amt += (l.quantity * l.avg_cost - cost[k]) * rate
+                    elif more < -1e-3:
+                        amt += more * (q.price if q else cost[k] / held[k]) * rate
+                if abs(amt) >= 1:
+                    late.append((self._cost_moved_at(last, amt), amt))
             elif s.legs:
                 # no trades on record: its holdings count as invested (at avg cost) from the day
                 # the app first saw them, matching when they start showing up in the value series
                 since = int(self.store.meta_get(f"first_seen:{s.broker}") or time.time())
                 late.append((since, sum(l.quantity * l.avg_cost * fx.get(l.currency, 0.0) for l in s.legs)))
-        # Shares held before the first recorded trade (current − Σ trades) have no buy in the
-        # records; count them as invested at their first known fill price (else avg cost).
-        total = 0.0
-        for key in set(held) | set(net):
-            opening = held.get(key, 0.0) - net.get(key, 0.0)
-            px = first_px.get(key, avg.get(key))
-            if opening > 1e-9 and px and key[1] in fx:
-                total += opening * px * fx[key[1]]
-        for d, ccy, qty, px in flows:
-            if px is None or ccy not in fx:  # splits / transfers move no money
-                continue
-            total += qty * px * fx[ccy]
-            if dates and dates[-1] == d:
-                cum[-1] = total
-            else:
-                dates.append(d)
-                cum.append(total)
-        if not dates and not late:
+        times, cum = [], []
+        for ts, amt in sorted(flows + late):
+            total += amt
+            times.append(ts)
+            cum.append(total)
+        if not times:
+            for p in pts:
+                p.pop("until", None)
             return
+        base = cum[0] - sorted(flows + late)[0][1]
         for p in pts:
-            t = datetime.fromisoformat(p["t"])
-            d = t.astimezone(NY).date().isoformat()
-            i = bisect_right(dates, d) - 1
-            v = cum[i] if i >= 0 else 0.0
-            v += sum(amt for since, amt in late if t.timestamp() >= since)
-            p["investedUSD"] = round(v, 2)
+            until = p.pop("until", None)
+            t = datetime.fromisoformat(until).replace(tzinfo=NY) if until else datetime.fromisoformat(p["t"])
+            i = bisect_right(times, t.timestamp()) - 1
+            p["investedUSD"] = round(cum[i] if i >= 0 else base, 2)
+
+    def _flow_times(self, trades: list[tuple[str, float, float]]) -> list[tuple[float, float]]:
+        """(date, USD in, change in cost basis) → (unix time, USD in). Trades only have a date, but the live
+        snapshots show when the cost basis moved, which is when the value moved too. Without this, a trade
+        counts from midnight and the profit chart dips or jumps until the shares show up."""
+        def at(d: str, hour: int = 0, days: int = 0) -> float:
+            return (datetime.fromisoformat(d) + timedelta(days=days, hours=hour)).replace(tzinfo=NY).timestamp()
+
+        trades = sorted(trades)
+        snaps = [(ts, c) for ts, _, c in self.store.snapshots_since(max(int(at(trades[0][0], days=-1)), self._joined()))
+                 if c is not None] if trades else []
+        steps = [[ts, c - b] for (_, b), (ts, c) in zip(snaps, snaps[1:]) if abs(c - b) > 5]
+        out: list[tuple[float, float]] = []
+        left = []
+        if not steps:
+            return [(at(d), amt) for d, amt, _ in trades]
+
+        def near(d: str, change: float, lag: int) -> list[list[float]]:
+            """Moves in the same direction, from the evening before (overnight session) to `lag` days later."""
+            lo, hi = at(d, 20, -1), at(d, 20, lag)
+            return [x for x in steps if lo < x[0] <= hi and x[1] * change > 0 and abs(x[1]) > 1]
+
+        for d, amt, change in trades:          # one move of just this size
+            if at(d) < snaps[0][0]:            # before live snapshots: values were rebuilt from the trade dates
+                out.append((at(d), amt))
+                continue
+            hit = min((x for x in near(d, change, 4) if abs(x[1] - change) <= abs(change) * 0.04),
+                      key=lambda x: x[0], default=None) if abs(change) > 5 else None
+            if hit:
+                out.append((hit[0], amt))
+                hit[1] = 0.0
+            else:
+                left.append((d, amt, change))
+        for d, amt, change in left:            # several orders in one move, or one trade in several
+            need, got = abs(change), []
+            for x in near(d, change, 0) or near(d, change, 4) if need > 5 else []:
+                use = min(need, abs(x[1]))
+                got.append((x[0], use))
+                x[1] -= use if x[1] > 0 else -use
+                need -= use
+                if need <= 1:
+                    break
+            used = sum(u for _, u in got)
+            out += [(ts, amt * u / used) for ts, u in got] if got else [(at(d), amt)]
+        return out
+
+    def _cost_moved_at(self, last_record: str, amount: float) -> int:
+        """When an unrecorded trade happened: the moment the recorded cost basis last moved to today's level."""
+        start = int(datetime.fromisoformat(last_record).replace(tzinfo=NY).timestamp())
+        rows = [(ts, c) for ts, _, c in self.store.snapshots_since(start) if c is not None]
+        for (_, a), (ts, _) in zip(reversed(rows[:-1]), reversed(rows)):
+            if abs(rows[-1][1] - a) >= abs(amount) / 2:
+                return ts
+        return rows[0][0] if rows else start
 
     def watchlist_view(self) -> dict:
         held: dict[str, dict] = {}
@@ -512,6 +593,11 @@ class Engine:
                     log.warning("flex fetch failed: %s", e)
                 finally:
                     f.fetching = False
+            try:  # the history backfill rarely runs, so keep IBKR's trades current here
+                if not self.is_demo() and (trades := await asyncio.to_thread(f.trades)):
+                    self.store.save_trades(trades)
+            except Exception as e:  # noqa: BLE001
+                log.warning("saving flex trades failed: %r", e)
             await self._sleep_or_kick(3600, self._flex_kick)
 
     async def _snapshot_loop(self):
