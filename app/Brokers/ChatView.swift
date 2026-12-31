@@ -36,6 +36,10 @@ private struct ChatEvent: Decodable {
 
 @MainActor
 final class ChatModel: ObservableObject {
+    /// One per app, not per view: switching tabs or closing the window destroys ChatView, and a reply
+    /// in progress has to survive that (otherwise coming back shows no reply and sending says "busy").
+    static let shared = ChatModel()
+
     @Published var conversations: [ChatConversation] = []
     @Published var currentId: String?
     @Published var messages: [ChatMessage] = []
@@ -70,14 +74,24 @@ final class ChatModel: ObservableObject {
         guard !streaming else { return }
         currentId = id
         error = nil
-        guard let id else { messages = []; return }
+        guard id != nil else { messages = []; return }
+        await reloadMessages()
+    }
+
+    /// Fetch the open conversation again (it may have continued on another device). Keeps `error`.
+    func reloadMessages() async {
+        guard !streaming, let id = currentId else { return }
+        var fresh: [ChatMessage]?
         if let r = remote {
-            if let doc = try? await CloudClient.shared.get(r, "chatConv/\(id)"),
-               let m = doc.decode([ChatMessage].self, "messages") { messages = m }
-            return
+            fresh = (try? await CloudClient.shared.get(r, "chatConv/\(id)"))?.decode([ChatMessage].self, "messages")
+        } else {
+            struct Conv: Decodable { var messages: [ChatMessage] }
+            let c: Conv? = try? await api.get("v1/chat/conversations/\(id)")
+            fresh = c?.messages
         }
-        struct Conv: Decodable { var messages: [ChatMessage] }
-        if let c: Conv = try? await api.get("v1/chat/conversations/\(id)") { messages = c.messages }
+        // Something was sent, or another conversation opened, while this was loading.
+        guard !streaming, currentId == id, let fresh else { return }
+        messages = fresh
     }
 
     func delete(_ id: String) async {
@@ -114,13 +128,13 @@ final class ChatModel: ObservableObject {
     }
 
     func stop() {
-        if let r = remote, let rid = remoteRequest {
+        if let (r, rid) = remoteRequest {
             Task {
                 await request(r, ["op": "cancel", "target": rid])
                 try? await Task.sleep(for: .seconds(8))
                 try? await CloudClient.shared.delete(r, "chatResp/\(rid)")
             }
-        } else if remote == nil, let id = currentId {
+        } else if let id = currentId {
             // the helper keeps answering if we merely disconnect, so ask it to stop
             Task { let _: EmptyOK? = try? await api.write("POST", "v1/chat/cancel", body: ["conversationId": id]) }
         }
@@ -196,7 +210,7 @@ final class ChatModel: ObservableObject {
 
     // MARK: Remote (viewer Mac → Firestore → helper Mac; see helper/brokerd/chat_relay.py)
 
-    private var remoteRequest: String?
+    private var remoteRequest: (CloudSession, String)?  // reply in progress through Firestore
 
     private func loadRemote(_ r: CloudSession) async {
         struct Index: Decodable { var conversations: [ChatConversation]; var memories: [ChatMemory]; var claude: Bool? }
@@ -237,7 +251,7 @@ final class ChatModel: ObservableObject {
 
     private func streamRemote(_ r: CloudSession, _ text: String) async {
         let rid = UUID().uuidString
-        remoteRequest = rid
+        remoteRequest = (r, rid)
         defer { streaming = false; task = nil; remoteRequest = nil }
         var f: [String: Any] = ["op": "send", "message": text, "created": Date().timeIntervalSince1970,
                                 "model": UserDefaults.standard.string(forKey: "chatModel") ?? "sonnet"]
@@ -295,7 +309,7 @@ final class ChatModel: ObservableObject {
 
 struct ChatView: View {
     var remote: CloudSession? = nil
-    @StateObject private var chat = ChatModel()
+    @ObservedObject private var chat = ChatModel.shared
     @State private var input = ""
     @State private var showMemory = false
     @AppStorage("chatModel") private var modelChoice = "sonnet"
@@ -319,7 +333,9 @@ struct ChatView: View {
             chat.remote = remote
             await chat.load()
             // Land on the latest conversation instead of an empty chat.
-            if chat.currentId == nil, let last = chat.conversations.max(by: { $0.updated < $1.updated }) {
+            if chat.currentId != nil {
+                await chat.reloadMessages()
+            } else if let last = chat.conversations.max(by: { $0.updated < $1.updated }) {
                 await chat.open(last.id)
             }
             await chat.keepAlive()
